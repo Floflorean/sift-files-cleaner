@@ -1,0 +1,436 @@
+package com.saulo.siftfiles.ui
+
+import android.app.Application
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.saulo.siftfiles.data.FileRepository
+import com.saulo.siftfiles.data.ProgressStore
+import com.saulo.siftfiles.data.StoredProgress
+import com.saulo.siftfiles.model.FileBucket
+import com.saulo.siftfiles.model.FileCategory
+import com.saulo.siftfiles.model.FileItem
+import com.saulo.siftfiles.model.GroupMode
+import com.saulo.siftfiles.model.SortOrder
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+data class HomeUiState(
+    val isLoading: Boolean = true,
+    val totalFiles: Int = 0,
+    val reviewedCount: Int = 0,
+    val totalSizeBytes: Long = 0L,
+    val stagedTrashCount: Int = 0,
+    val stagedTrashBytes: Long = 0L,
+    val lifetimeBytesFreed: Long = 0L,
+    val selectedCategory: FileCategory? = null,
+    val categoryCounts: Map<FileCategory, Int> = emptyMap(),
+    val groupMode: GroupMode = GroupMode.TYPE,
+    val sortOrder: SortOrder = SortOrder.LARGEST,
+    val buckets: List<FileBucket> = emptyList(),
+    val activeSourceLabel: String = "Device Storage"
+)
+
+data class DeckUiState(
+    val isOpen: Boolean = false,
+    val bucketTitle: String = "",
+    val queue: List<FileItem> = emptyList(),
+    val cursor: Int = 0,
+    val canUndo: Boolean = false
+) {
+    val currentItem: FileItem? get() = queue.getOrNull(cursor)
+    val nextItem: FileItem? get() = queue.getOrNull(cursor + 1)
+}
+
+private data class SwipeRecord(
+    val item: FileItem,
+    val wasTrash: Boolean,
+    val prevCursor: Int
+)
+
+class FilesViewModel(application: Application) : AndroidViewModel(application) {
+    private val repository = FileRepository(application)
+    private val progressStore = ProgressStore(application)
+
+    private val allFilesFlow = MutableStateFlow<List<FileItem>>(emptyList())
+    private val isLoadingFlow = MutableStateFlow(true)
+    private val sourceLabelFlow = MutableStateFlow("Device Storage")
+    private val selectedCategoryFlow = MutableStateFlow<FileCategory?>(null)
+    private val groupModeFlow = MutableStateFlow(GroupMode.TYPE)
+    private val sortOrderFlow = MutableStateFlow(SortOrder.LARGEST)
+    private val trashedIdsFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val reviewedMemoryFlow = MutableStateFlow<Set<String>>(emptySet())
+    private val lifetimeFreedFlow = MutableStateFlow(0L)
+
+    private val _deckUiState = MutableStateFlow(DeckUiState())
+    val deckUiState: StateFlow<DeckUiState> = _deckUiState.asStateFlow()
+
+    private val _isDeleting = MutableStateFlow(false)
+    val isDeleting: StateFlow<Boolean> = _isDeleting.asStateFlow()
+
+    private val historyStack = ArrayDeque<SwipeRecord>()
+    private var refreshJob: Job? = null
+    private var deckBuildJob: Job? = null
+    private var lastSafTreeUri: Uri? = null
+
+    val stagedTrashFlow: StateFlow<List<FileItem>> = combine(allFilesFlow, trashedIdsFlow) { files, trashed ->
+        if (trashed.isEmpty()) emptyList() else files.filter { it.id in trashed }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val homeUiState: StateFlow<HomeUiState> = combine(
+        combine(allFilesFlow, isLoadingFlow, sourceLabelFlow, lifetimeFreedFlow) { files, loading, src, freed ->
+            Quad(files, loading, src, freed)
+        },
+        combine(selectedCategoryFlow, groupModeFlow, sortOrderFlow) { cat, group, sort ->
+            Triple(cat, group, sort)
+        },
+        combine(reviewedMemoryFlow, trashedIdsFlow) { reviewed, trashed ->
+            reviewed to trashed
+        }
+    ) { meta, controls, sets ->
+        val (files, loading, src, freed) = meta
+        val (selectedCat, groupMode, sortOrder) = controls
+        val (reviewed, trashed) = sets
+
+        val counts = HashMap<FileCategory, Int>()
+        var totalBytes = 0L
+        var stagedBytes = 0L
+        var stagedCount = 0
+        var reviewedCount = 0
+        for (f in files) {
+            counts[f.category] = (counts[f.category] ?: 0) + 1
+            totalBytes += f.sizeBytes
+            if (f.id in trashed) {
+                stagedCount++
+                stagedBytes += f.sizeBytes
+                reviewedCount++
+            } else if (f.id in reviewed) {
+                reviewedCount++
+            }
+        }
+
+        val filtered = if (selectedCat == null) files else files.filter { it.category == selectedCat }
+        val buckets = buildBuckets(filtered, groupMode, reviewed, trashed)
+
+        HomeUiState(
+            isLoading = loading,
+            totalFiles = files.size,
+            reviewedCount = reviewedCount,
+            totalSizeBytes = totalBytes,
+            stagedTrashCount = stagedCount,
+            stagedTrashBytes = stagedBytes,
+            lifetimeBytesFreed = freed,
+            selectedCategory = selectedCat,
+            categoryCounts = counts,
+            groupMode = groupMode,
+            sortOrder = sortOrder,
+            buckets = buckets,
+            activeSourceLabel = src
+        )
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeUiState())
+
+    init {
+        viewModelScope.launch {
+            progressStore.progressFlow.collect { stored: StoredProgress ->
+                reviewedMemoryFlow.value = stored.reviewedIds
+                lifetimeFreedFlow.value = stored.totalBytesFreed
+            }
+        }
+    }
+
+    fun refreshDeviceFiles() {
+        lastSafTreeUri = null
+        sourceLabelFlow.value = "Device Storage"
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            isLoadingFlow.value = true
+            val scanned = repository.scanDeviceFiles()
+            allFilesFlow.value = scanned
+            isLoadingFlow.value = false
+        }
+    }
+
+    fun loadSafFolder(treeUri: Uri, label: String) {
+        lastSafTreeUri = treeUri
+        sourceLabelFlow.value = label
+        refreshJob?.cancel()
+        refreshJob = viewModelScope.launch {
+            isLoadingFlow.value = true
+            val scanned = repository.scanSafTree(treeUri)
+            allFilesFlow.value = scanned
+            isLoadingFlow.value = false
+        }
+    }
+
+    fun selectCategory(category: FileCategory?) {
+        selectedCategoryFlow.value = category
+    }
+
+    fun selectGroupMode(mode: GroupMode) {
+        groupModeFlow.value = mode
+    }
+
+    fun selectSortOrder(order: SortOrder) {
+        sortOrderFlow.value = order
+    }
+
+    fun openQuickClean() {
+        deckBuildJob?.cancel()
+        deckBuildJob = viewModelScope.launch {
+            val queue = withContext(Dispatchers.Default) {
+                val cat = selectedCategoryFlow.value
+                val reviewed = reviewedMemoryFlow.value
+                val trashed = trashedIdsFlow.value
+                val base = allFilesFlow.value.let { list ->
+                    if (cat == null) list else list.filter { it.category == cat }
+                }
+                val unreviewed = base.filter { it.id !in reviewed && it.id !in trashed }
+                val pool = if (unreviewed.isNotEmpty()) unreviewed else base.filter { it.id !in trashed }
+                sortFiles(pool, sortOrderFlow.value)
+            }
+            if (queue.isEmpty()) return@launch
+            historyStack.clear()
+            _deckUiState.value = DeckUiState(
+                isOpen = true,
+                bucketTitle = "Quick Clean",
+                queue = queue,
+                cursor = 0,
+                canUndo = false
+            )
+        }
+    }
+
+    fun openBucket(bucket: FileBucket) {
+        deckBuildJob?.cancel()
+        deckBuildJob = viewModelScope.launch {
+            val queue = withContext(Dispatchers.Default) {
+                val cat = selectedCategoryFlow.value
+                val mode = groupModeFlow.value
+                val reviewed = reviewedMemoryFlow.value
+                val trashed = trashedIdsFlow.value
+                val filtered = allFilesFlow.value.let { list ->
+                    if (cat == null) list else list.filter { it.category == cat }
+                }
+                val matching = when {
+                    bucket.isRandom -> filtered
+                    mode == GroupMode.TYPE -> filtered.filter { it.category.name == bucket.id }
+                    mode == GroupMode.FOLDER -> filtered.filter { it.folderName == bucket.id }
+                    mode == GroupMode.MONTH -> filtered.filter { it.yearMonthInt.toString() == bucket.id }
+                    else -> filtered
+                }
+                val unreviewed = matching.filter { it.id !in reviewed && it.id !in trashed }
+                val pool = if (unreviewed.isNotEmpty()) unreviewed else matching.filter { it.id !in trashed }
+                if (bucket.isRandom) {
+                    pool.shuffled().take(25)
+                } else {
+                    sortFiles(pool, sortOrderFlow.value)
+                }
+            }
+            if (queue.isEmpty()) return@launch
+            historyStack.clear()
+            _deckUiState.value = DeckUiState(
+                isOpen = true,
+                bucketTitle = bucket.title,
+                queue = queue,
+                cursor = 0,
+                canUndo = false
+            )
+        }
+    }
+
+    fun closeDeck() {
+        historyStack.clear()
+        _deckUiState.value = DeckUiState(isOpen = false)
+        progressStore.flushAsync()
+    }
+
+    fun keepFile(item: FileItem): Boolean {
+        if (!advanceCursorIfMatches(item.id)) return false
+        reviewedMemoryFlow.update { it + item.id }
+        trashedIdsFlow.update { it - item.id }
+        progressStore.queueMarkReviewed(item.id)
+        historyStack.addLast(SwipeRecord(item, wasTrash = false, prevCursor = _deckUiState.value.cursor - 1))
+        _deckUiState.update { it.copy(canUndo = historyStack.isNotEmpty()) }
+        return true
+    }
+
+    fun trashFile(item: FileItem): Boolean {
+        if (!advanceCursorIfMatches(item.id)) return false
+        trashedIdsFlow.update { it + item.id }
+        reviewedMemoryFlow.update { it - item.id }
+        progressStore.queueUnmarkReviewed(item.id)
+        historyStack.addLast(SwipeRecord(item, wasTrash = true, prevCursor = _deckUiState.value.cursor - 1))
+        _deckUiState.update { it.copy(canUndo = historyStack.isNotEmpty()) }
+        return true
+    }
+
+    private fun advanceCursorIfMatches(expectedId: String): Boolean {
+        val st = _deckUiState.value
+        val cur = st.currentItem ?: return false
+        if (cur.id != expectedId) return false
+        _deckUiState.value = st.copy(cursor = st.cursor + 1)
+        return true
+    }
+
+    fun undoLast() {
+        val last = historyStack.removeLastOrNull() ?: return
+        if (last.wasTrash) {
+            trashedIdsFlow.update { it - last.item.id }
+        } else {
+            reviewedMemoryFlow.update { it - last.item.id }
+            progressStore.queueUnmarkReviewed(last.item.id)
+        }
+        _deckUiState.update {
+            it.copy(
+                cursor = last.prevCursor.coerceIn(0, it.queue.size),
+                canUndo = historyStack.isNotEmpty()
+            )
+        }
+    }
+
+    fun restoreFromTrash(fileId: String) {
+        trashedIdsFlow.update { it - fileId }
+        reviewedMemoryFlow.update { it - fileId }
+        progressStore.queueUnmarkReviewed(fileId)
+        historyStack.removeAll { it.item.id == fileId }
+        _deckUiState.update { it.copy(canUndo = historyStack.isNotEmpty()) }
+    }
+
+    fun clearTrashTray() {
+        val ids = trashedIdsFlow.value
+        if (ids.isEmpty()) return
+        trashedIdsFlow.value = emptySet()
+        historyStack.removeAll { it.item.id in ids }
+        _deckUiState.update { it.copy(canUndo = historyStack.isNotEmpty()) }
+    }
+
+    fun deleteStagedFiles(onComplete: (deletedCount: Int, freedBytes: Long) -> Unit) {
+        if (_isDeleting.value) return
+        val staged = stagedTrashFlow.value
+        if (staged.isEmpty()) return
+
+        viewModelScope.launch {
+            _isDeleting.value = true
+            try {
+                val deletedIds = repository.deleteFiles(staged)
+                val freedBytes = staged.filter { it.id in deletedIds }.sumOf { it.sizeBytes }
+                if (deletedIds.isNotEmpty()) {
+                    allFilesFlow.update { list -> list.filterNot { it.id in deletedIds } }
+                    trashedIdsFlow.update { it - deletedIds }
+                    reviewedMemoryFlow.update { it - deletedIds }
+                    historyStack.removeAll { it.item.id in deletedIds }
+                    _deckUiState.update { st ->
+                        val newQueue = st.queue.filterNot { it.id in deletedIds }
+                        st.copy(
+                            queue = newQueue,
+                            cursor = st.cursor.coerceIn(0, newQueue.size),
+                            canUndo = historyStack.isNotEmpty()
+                        )
+                    }
+                    progressStore.recordDeletion(deletedIds, freedBytes)
+                }
+                onComplete(deletedIds.size, freedBytes)
+            } finally {
+                _isDeleting.value = false
+            }
+        }
+    }
+
+    fun resetReviewedProgress() {
+        viewModelScope.launch {
+            reviewedMemoryFlow.value = emptySet()
+            progressStore.resetReviewedProgress()
+        }
+    }
+
+    fun flushPendingProgress() {
+        progressStore.flushAsync()
+    }
+
+    override fun onCleared() {
+        super.onCleared()
+        progressStore.flushAsync()
+    }
+
+    private fun buildBuckets(
+        files: List<FileItem>,
+        mode: GroupMode,
+        reviewed: Set<String>,
+        trashed: Set<String>
+    ): List<FileBucket> {
+        if (files.isEmpty()) return emptyList()
+        if (mode == GroupMode.RANDOM) {
+            val unreviewedCount = files.count { it.id !in reviewed && it.id !in trashed }
+            val totalBytes = files.sumOf { it.sizeBytes }
+            val takeN = files.size.coerceAtMost(25)
+            return listOf(
+                FileBucket(
+                    id = "random_25",
+                    title = "Random $takeN Mix",
+                    categoryIcon = FileCategory.OTHER,
+                    totalCount = files.size,
+                    reviewedCount = files.size - unreviewedCount,
+                    totalSizeBytes = totalBytes,
+                    isRandom = true
+                )
+            )
+        }
+
+        val groups = LinkedHashMap<String, MutableList<FileItem>>()
+        for (f in files) {
+            val key = when (mode) {
+                GroupMode.TYPE -> f.category.name
+                GroupMode.FOLDER -> f.folderName
+                GroupMode.MONTH -> f.yearMonthInt.toString()
+                GroupMode.RANDOM -> "random"
+            }
+            groups.getOrPut(key) { ArrayList() }.add(f)
+        }
+
+        val list = groups.map { (key, items) ->
+            val first = items.first()
+            val title = when (mode) {
+                GroupMode.TYPE -> first.category.label
+                GroupMode.FOLDER -> first.folderName
+                GroupMode.MONTH -> first.monthLabel
+                GroupMode.RANDOM -> "Random"
+            }
+            val iconCat = if (mode == GroupMode.TYPE) first.category else FileCategory.OTHER
+            val revCount = items.count { it.id in reviewed || it.id in trashed }
+            val bytes = items.sumOf { it.sizeBytes }
+            FileBucket(
+                id = key,
+                title = title,
+                categoryIcon = iconCat,
+                totalCount = items.size,
+                reviewedCount = revCount,
+                totalSizeBytes = bytes,
+                numericSortKey = if (mode == GroupMode.MONTH) first.yearMonthInt else 0
+            )
+        }
+
+        return if (mode == GroupMode.MONTH) {
+            list.sortedByDescending { it.numericSortKey }
+        } else {
+            list.sortedByDescending { it.totalSizeBytes }
+        }
+    }
+
+    private fun sortFiles(files: List<FileItem>, order: SortOrder): List<FileItem> = when (order) {
+        SortOrder.LARGEST -> files.sortedByDescending { it.sizeBytes }
+        SortOrder.NEWEST -> files.sortedByDescending { it.lastModifiedMs }
+        SortOrder.OLDEST -> files.sortedBy { it.lastModifiedMs }
+        SortOrder.NAME -> files.sortedBy { it.name.lowercase() }
+    }
+
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+}
