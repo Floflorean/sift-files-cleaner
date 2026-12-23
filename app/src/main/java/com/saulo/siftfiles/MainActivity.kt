@@ -101,12 +101,20 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun shareOrOpenFile(item: FileItem) {
-        try {
-            val contentUri = if (!item.absolutePath.isNullOrBlank() && File(item.absolutePath).exists()) {
-                FileProvider.getUriForFile(this, "$packageName.fileprovider", File(item.absolutePath))
-            } else {
-                item.uri
+        val contentUri = item.absolutePath
+            ?.takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+            ?.takeIf { it.exists() }
+            ?.let { f ->
+                runCatching { FileProvider.getUriForFile(this, "$packageName.fileprovider", f) }.getOrNull()
             }
+            ?: item.uri.takeIf { it.scheme != "file" }
+            ?: run {
+                Toast.makeText(this, "Could not share this file path", Toast.LENGTH_SHORT).show()
+                return
+            }
+
+        try {
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(contentUri, item.mimeType.ifBlank { "*/*" })
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -139,7 +147,6 @@ private fun SiftFilesApp(
     }
 
     var hasStoragePermission by remember { mutableStateOf(checkHasStoragePermission()) }
-    var hasSafFolder by remember { mutableStateOf(false) }
     var showTrashSheet by remember { mutableStateOf(false) }
 
     val legacyPermLauncher = rememberLauncherForActivityResult(
@@ -160,7 +167,6 @@ private fun SiftFilesApp(
                 )
             } catch (_: Exception) {}
             val label = DocumentFile.fromTreeUri(context, treeUri)?.name ?: "Selected Folder"
-            hasSafFolder = true
             viewModel.loadSafFolder(treeUri, label)
         }
     }
@@ -171,7 +177,9 @@ private fun SiftFilesApp(
                 val nowGranted = checkHasStoragePermission()
                 if (nowGranted && !hasStoragePermission) {
                     hasStoragePermission = true
-                    viewModel.refreshDeviceFiles()
+                    if (!viewModel.hasActiveSafSource) {
+                        viewModel.refreshDeviceFiles()
+                    }
                 }
             }
         }
@@ -180,12 +188,12 @@ private fun SiftFilesApp(
     }
 
     LaunchedEffect(hasStoragePermission) {
-        if (hasStoragePermission && !hasSafFolder) {
-            viewModel.refreshDeviceFiles()
+        if (hasStoragePermission && !viewModel.hasActiveSafSource) {
+            viewModel.ensureInitialScan()
         }
     }
 
-    if (!hasStoragePermission && !hasSafFolder) {
+    if (!hasStoragePermission && !viewModel.hasActiveSafSource) {
         PermissionGateScreen(
             onGrantAllFiles = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -220,6 +228,7 @@ private fun SiftFilesApp(
         val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
         HomeScreen(
             state = homeState,
+            hasStoragePermission = hasStoragePermission,
             onQuickClean = { viewModel.openQuickClean() },
             onOpenBucket = { viewModel.openBucket(it) },
             onSelectCategory = { viewModel.selectCategory(it) },
@@ -227,6 +236,8 @@ private fun SiftFilesApp(
             onSelectSortOrder = { viewModel.selectSortOrder(it) },
             onOpenTrash = { showTrashSheet = true },
             onPickFolder = { folderPickerLauncher.launch(null) },
+            onSwitchToDeviceStorage = { viewModel.refreshDeviceFiles() },
+            onRescan = { viewModel.rescanActiveSource() },
             onResetProgress = { viewModel.resetReviewedProgress() }
         )
     }

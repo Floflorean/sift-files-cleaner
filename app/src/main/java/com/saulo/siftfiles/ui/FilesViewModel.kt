@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -37,10 +38,12 @@ data class HomeUiState(
     val groupMode: GroupMode = GroupMode.TYPE,
     val sortOrder: SortOrder = SortOrder.LARGEST,
     val buckets: List<FileBucket> = emptyList(),
-    val activeSourceLabel: String = "Device Storage"
+    val activeSourceLabel: String = "Device Storage",
+    val isSafSource: Boolean = false
 )
 
 data class DeckUiState(
+    val sessionId: Long = 0L,
     val isOpen: Boolean = false,
     val bucketTitle: String = "",
     val queue: List<FileItem> = emptyList(),
@@ -64,6 +67,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private val allFilesFlow = MutableStateFlow<List<FileItem>>(emptyList())
     private val isLoadingFlow = MutableStateFlow(true)
     private val sourceLabelFlow = MutableStateFlow("Device Storage")
+    private val isSafSourceFlow = MutableStateFlow(false)
     private val selectedCategoryFlow = MutableStateFlow<FileCategory?>(null)
     private val groupModeFlow = MutableStateFlow(GroupMode.TYPE)
     private val sortOrderFlow = MutableStateFlow(SortOrder.LARGEST)
@@ -81,14 +85,19 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private var refreshJob: Job? = null
     private var deckBuildJob: Job? = null
     private var lastSafTreeUri: Uri? = null
+    private var hasLoadedOnce: Boolean = false
+    private var deckSessionCounter: Long = 0L
+
+    val hasActiveSafSource: Boolean get() = lastSafTreeUri != null
 
     val stagedTrashFlow: StateFlow<List<FileItem>> = combine(allFilesFlow, trashedIdsFlow) { files, trashed ->
         if (trashed.isEmpty()) emptyList() else files.filter { it.id in trashed }
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val homeUiState: StateFlow<HomeUiState> = combine(
-        combine(allFilesFlow, isLoadingFlow, sourceLabelFlow, lifetimeFreedFlow) { files, loading, src, freed ->
-            Quad(files, loading, src, freed)
+        combine(allFilesFlow, isLoadingFlow, sourceLabelFlow, isSafSourceFlow, lifetimeFreedFlow) { files, loading, src, isSaf, freed ->
+            Penta(files, loading, src, isSaf, freed)
         },
         combine(selectedCategoryFlow, groupModeFlow, sortOrderFlow) { cat, group, sort ->
             Triple(cat, group, sort)
@@ -97,7 +106,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             reviewed to trashed
         }
     ) { meta, controls, sets ->
-        val (files, loading, src, freed) = meta
+        val (files, loading, src, isSaf, freed) = meta
         val (selectedCat, groupMode, sortOrder) = controls
         val (reviewed, trashed) = sets
 
@@ -134,21 +143,38 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             groupMode = groupMode,
             sortOrder = sortOrder,
             buckets = buckets,
-            activeSourceLabel = src
+            activeSourceLabel = src,
+            isSafSource = isSaf
         )
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeUiState())
+    }.flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeUiState())
 
     init {
         viewModelScope.launch {
             progressStore.progressFlow.collect { stored: StoredProgress ->
-                reviewedMemoryFlow.value = stored.reviewedIds
+                reviewedMemoryFlow.value = progressStore.applyPending(stored.reviewedIds)
                 lifetimeFreedFlow.value = stored.totalBytesFreed
             }
         }
     }
 
+    fun ensureInitialScan() {
+        if (!hasLoadedOnce) refreshDeviceFiles()
+    }
+
+    fun rescanActiveSource() {
+        val saf = lastSafTreeUri
+        if (saf != null) {
+            loadSafFolder(saf, sourceLabelFlow.value)
+        } else {
+            refreshDeviceFiles()
+        }
+    }
+
     fun refreshDeviceFiles() {
+        hasLoadedOnce = true
         lastSafTreeUri = null
+        isSafSourceFlow.value = false
         sourceLabelFlow.value = "Device Storage"
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
@@ -160,7 +186,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun loadSafFolder(treeUri: Uri, label: String) {
+        hasLoadedOnce = true
         lastSafTreeUri = treeUri
+        isSafSourceFlow.value = true
         sourceLabelFlow.value = label
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
@@ -199,7 +227,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (queue.isEmpty()) return@launch
             historyStack.clear()
+            deckSessionCounter++
             _deckUiState.value = DeckUiState(
+                sessionId = deckSessionCounter,
                 isOpen = true,
                 bucketTitle = "Quick Clean",
                 queue = queue,
@@ -237,7 +267,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             }
             if (queue.isEmpty()) return@launch
             historyStack.clear()
+            deckSessionCounter++
             _deckUiState.value = DeckUiState(
+                sessionId = deckSessionCounter,
                 isOpen = true,
                 bucketTitle = bucket.title,
                 queue = queue,
@@ -327,12 +359,27 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     allFilesFlow.update { list -> list.filterNot { it.id in deletedIds } }
                     trashedIdsFlow.update { it - deletedIds }
                     reviewedMemoryFlow.update { it - deletedIds }
-                    historyStack.removeAll { it.item.id in deletedIds }
+
+                    // Correctly shift cursor and surviving historyStack indices when deleted items precede cursor
+                    val currentQueue = _deckUiState.value.queue
+                    val deletedIndices = currentQueue.mapIndexedNotNull { idx, item ->
+                        if (item.id in deletedIds) idx else null
+                    }
+                    val adjusted = ArrayDeque<SwipeRecord>()
+                    for (rec in historyStack) {
+                        if (rec.item.id in deletedIds) continue
+                        val shift = deletedIndices.count { it < rec.prevCursor }
+                        adjusted.addLast(rec.copy(prevCursor = (rec.prevCursor - shift).coerceAtLeast(0)))
+                    }
+                    historyStack.clear()
+                    historyStack.addAll(adjusted)
+
                     _deckUiState.update { st ->
+                        val removedBefore = st.queue.take(st.cursor).count { it.id in deletedIds }
                         val newQueue = st.queue.filterNot { it.id in deletedIds }
                         st.copy(
                             queue = newQueue,
-                            cursor = st.cursor.coerceIn(0, newQueue.size),
+                            cursor = (st.cursor - removedBefore).coerceIn(0, newQueue.size),
                             canUndo = historyStack.isNotEmpty()
                         )
                     }
@@ -429,8 +476,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         SortOrder.LARGEST -> files.sortedByDescending { it.sizeBytes }
         SortOrder.NEWEST -> files.sortedByDescending { it.lastModifiedMs }
         SortOrder.OLDEST -> files.sortedBy { it.lastModifiedMs }
-        SortOrder.NAME -> files.sortedBy { it.name.lowercase() }
+        SortOrder.NAME -> files.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
 
-    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
+    private data class Penta<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
 }

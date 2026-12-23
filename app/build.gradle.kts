@@ -12,19 +12,19 @@ android {
         applicationId = "com.saulo.siftfiles"
         minSdk = 29
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.0.1"
         resourceConfigurations += listOf("en", "pt")
     }
 
     signingConfigs {
-        val ksPath = System.getenv("KEYSTORE_PATH")
+        val ksPath = providers.environmentVariable("KEYSTORE_PATH").orNull
         if (!ksPath.isNullOrBlank() && file(ksPath).exists()) {
             create("release") {
                 storeFile = file(ksPath)
-                storePassword = System.getenv("KEYSTORE_PASSWORD") ?: ""
-                keyAlias = System.getenv("KEY_ALIAS") ?: ""
-                keyPassword = System.getenv("KEY_PASSWORD") ?: ""
+                storePassword = providers.environmentVariable("KEYSTORE_PASSWORD").orElse("").get()
+                keyAlias = providers.environmentVariable("KEY_ALIAS").orElse("").get()
+                keyPassword = providers.environmentVariable("KEY_PASSWORD").orElse("").get()
             }
         }
     }

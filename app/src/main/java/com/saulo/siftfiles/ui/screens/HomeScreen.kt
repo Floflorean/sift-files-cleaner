@@ -27,7 +27,8 @@ import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Sort
+import androidx.compose.material.icons.rounded.RestartAlt
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -75,6 +76,7 @@ private val BucketShape = RoundedCornerShape(16.dp)
 @Composable
 fun HomeScreen(
     state: HomeUiState,
+    hasStoragePermission: Boolean,
     onQuickClean: () -> Unit,
     onOpenBucket: (FileBucket) -> Unit,
     onSelectCategory: (FileCategory?) -> Unit,
@@ -82,6 +84,8 @@ fun HomeScreen(
     onSelectSortOrder: (SortOrder) -> Unit,
     onOpenTrash: () -> Unit,
     onPickFolder: () -> Unit,
+    onSwitchToDeviceStorage: () -> Unit,
+    onRescan: () -> Unit,
     onResetProgress: () -> Unit
 ) {
     var showSortMenu by remember { mutableStateOf(false) }
@@ -123,9 +127,12 @@ fun HomeScreen(
                     IconButton(onClick = onPickFolder) {
                         Icon(Icons.Rounded.FolderOpen, contentDescription = "Pick folder")
                     }
+                    IconButton(onClick = onRescan) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = "Rescan files")
+                    }
                     FilledTonalButton(
                         onClick = onOpenTrash,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp)
                     ) {
                         Icon(
                             Icons.Rounded.DeleteOutline,
@@ -135,12 +142,12 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (state.stagedTrashCount > 0) "${state.stagedTrashCount}" else "0",
+                            text = "${state.stagedTrashCount}",
                             maxLines = 1
                         )
                     }
                     IconButton(onClick = { showResetDialog = true }) {
-                        Icon(Icons.Rounded.Refresh, contentDescription = "Reset progress")
+                        Icon(Icons.Rounded.RestartAlt, contentDescription = "Reset reviewed progress")
                     }
                 }
             )
@@ -164,7 +171,6 @@ fun HomeScreen(
                 .fillMaxSize()
                 .padding(padding)
         ) {
-            // Hero summary + Quick Clean
             item(key = "summary") {
                 Surface(
                     shape = BucketShape,
@@ -182,20 +188,29 @@ fun HomeScreen(
                             MetricCol("STAGED", formatByteSize(state.stagedTrashBytes), TrashRed)
                             MetricCol("TOTAL", formatByteSize(state.totalSizeBytes))
                         }
-                        Button(
-                            onClick = onQuickClean,
-                            enabled = state.totalFiles > 0,
-                            modifier = Modifier.fillMaxWidth()
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Quick Clean", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Button(
+                                onClick = onQuickClean,
+                                enabled = state.totalFiles > 0,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Bolt, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Quick Clean", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                            if (state.isSafSource && hasStoragePermission) {
+                                FilledTonalButton(onClick = onSwitchToDeviceStorage) {
+                                    Text("All Storage", maxLines = 1)
+                                }
+                            }
                         }
                     }
                 }
             }
 
-            // Category Filter Chips
             item(key = "categories") {
                 val categories = listOf<FileCategory?>(
                     null,
@@ -222,7 +237,6 @@ fun HomeScreen(
                 }
             }
 
-            // GroupMode + Sort row
             item(key = "controls") {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
@@ -230,9 +244,15 @@ fun HomeScreen(
                             SegmentedButton(
                                 selected = state.groupMode == mode,
                                 onClick = { onSelectGroupMode(mode) },
-                                shape = SegmentedButtonDefaults.itemShape(idx, GroupMode.entries.size)
+                                shape = SegmentedButtonDefaults.itemShape(idx, GroupMode.entries.size),
+                                icon = {}
                             ) {
-                                Text(mode.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(
+                                    text = mode.label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
                     }
@@ -243,7 +263,7 @@ fun HomeScreen(
                     ) {
                         Box {
                             FilledTonalButton(onClick = { showSortMenu = true }) {
-                                Icon(Icons.Rounded.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Icon(Icons.AutoMirrored.Rounded.Sort, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text(state.sortOrder.label, maxLines = 1)
                             }
@@ -366,7 +386,9 @@ private fun BucketCard(bucket: FileBucket, onClick: () -> Unit) {
             LinearProgressIndicator(
                 progress = { progress.coerceIn(0f, 1f) },
                 modifier = Modifier.fillMaxWidth().height(5.dp),
-                color = if (bucket.remainingCount == 0) KeepGreen else MaterialTheme.colorScheme.primary
+                color = if (bucket.remainingCount == 0) KeepGreen else MaterialTheme.colorScheme.primary,
+                gapSize = 0.dp,
+                drawStopIndicator = {}
             )
         }
     }

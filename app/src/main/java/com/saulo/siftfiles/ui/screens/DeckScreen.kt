@@ -65,17 +65,16 @@ fun DeckScreen(
     onOpenTrash: () -> Unit,
     onShare: (FileItem) -> Unit
 ) {
-    var programmaticSwipe by remember { mutableStateOf<Pair<String, Boolean>?>(null) }
-    var inspectItem by remember { mutableStateOf<FileItem?>(null) }
-    var hasSeenItems by remember { mutableStateOf(false) }
-    var didAutoBack by remember { mutableStateOf(false) }
+    var programmaticSwipe by remember(state.sessionId) { mutableStateOf<Pair<String, Boolean>?>(null) }
+    var inspectItem by remember(state.sessionId) { mutableStateOf<FileItem?>(null) }
+    var hasSeenItems by remember(state.sessionId) { mutableStateOf(false) }
+    var didAutoBack by remember(state.sessionId) { mutableStateOf(false) }
 
     val currentItem = state.currentItem
     if (currentItem != null) {
         hasSeenItems = true
     }
 
-    // Carry over Sift feedback: auto-return straight to Home after last card (no "All caught up!" dead-end)
     LaunchedEffect(currentItem, hasSeenItems, isTrashSheetOpen, didAutoBack) {
         if (currentItem == null && hasSeenItems && !isTrashSheetOpen && !didAutoBack) {
             delay(130L)
@@ -171,7 +170,6 @@ fun DeckScreen(
                 )
             }
 
-            // Bottom Action Dock
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -266,6 +264,7 @@ private fun FullscreenFileInspectorDialog(
                     item = item,
                     isActive = true,
                     isAudioPaused = false,
+                    isFullscreen = true,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()

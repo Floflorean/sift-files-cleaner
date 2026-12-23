@@ -5,9 +5,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -32,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,7 +39,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -60,7 +58,8 @@ private val CardShape = RoundedCornerShape(22.dp)
 private val StampShape = RoundedCornerShape(999.dp)
 private val SnapBackSpring = spring<Float>(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow)
 
-private class ExitingCard(
+private data class ExitingCard(
+    val token: Long,
     val item: FileItem,
     val isKeep: Boolean,
     val startX: Float
@@ -71,7 +70,7 @@ fun SwipeDeck(
     topItem: FileItem?,
     nextItem: FileItem?,
     isAudioPaused: Boolean,
-    programmaticSwipe: Pair<String, Boolean>?, // (fileId, isKeep)
+    programmaticSwipe: Pair<String, Boolean>?,
     onProgrammaticConsumed: () -> Unit,
     onSwipeKeep: (FileItem) -> Boolean,
     onSwipeTrash: (FileItem) -> Boolean,
@@ -81,8 +80,8 @@ fun SwipeDeck(
     val scope = rememberCoroutineScope()
     val density = LocalDensity.current
     val exitingCards = remember { mutableStateListOf<ExitingCard>() }
+    var exitTokenSeq by remember { mutableLongStateOf(0L) }
 
-    // Prune exiting card if Undo restored the same item
     LaunchedEffect(topItem?.id) {
         val topId = topItem?.id ?: return@LaunchedEffect
         exitingCards.removeAll { it.item.id == topId }
@@ -102,20 +101,21 @@ fun SwipeDeck(
             if (!accepted) return
             committedId = item.id
             if (exitingCards.size >= 4) exitingCards.removeAt(0)
-            exitingCards.add(ExitingCard(item = item, isKeep = isKeep, startX = fromX))
+            exitTokenSeq++
+            exitingCards.add(ExitingCard(token = exitTokenSeq, item = item, isKeep = isKeep, startX = fromX))
         }
 
-        // Handle bottom button taps (Trash / Keep)
         LaunchedEffect(programmaticSwipe, topItem?.id) {
             val req = programmaticSwipe ?: return@LaunchedEffect
             val cur = topItem ?: return@LaunchedEffect
             if (req.first == cur.id) {
                 onProgrammaticConsumed()
                 triggerExit(cur, req.second, dragX)
+            } else {
+                onProgrammaticConsumed()
             }
         }
 
-        // Background next card
         if (nextItem != null) {
             key(nextItem.id) {
                 val ratio = (abs(dragX) / thresholdPx).coerceIn(0f, 1f)
@@ -141,7 +141,6 @@ fun SwipeDeck(
             }
         }
 
-        // Active top card
         if (topItem != null) {
             key(topItem.id) {
                 val velocityTracker = remember(topItem.id) { VelocityTracker() }
@@ -159,9 +158,11 @@ fun SwipeDeck(
                                     velocityTracker.resetTracking()
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    dragX += dragAmount
+                                    if (!change.isConsumed) {
+                                        change.consume()
+                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                        dragX += dragAmount
+                                    }
                                 },
                                 onDragEnd = {
                                     val vx = velocityTracker.calculateVelocity().x.coerceIn(-4000f, 4000f)
@@ -204,12 +205,11 @@ fun SwipeDeck(
             }
         }
 
-        // Rapid-fire exiting cards layer
         exitingCards.forEach { exiting ->
-            key("exit_${exiting.item.id}") {
+            key(exiting.token) {
                 val animX = remember { Animatable(exiting.startX) }
                 val animAlpha = remember { Animatable(1f) }
-                LaunchedEffect(exiting.item.id) {
+                LaunchedEffect(exiting.token) {
                     val targetX = if (exiting.isKeep) widthPx * 1.45f else -widthPx * 1.45f
                     val j1 = launch { animX.animateTo(targetX, tween(220)) }
                     val j2 = launch { animAlpha.animateTo(0f, tween(200)) }
@@ -257,7 +257,6 @@ private fun FileSwipeCardSurface(
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Header
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -304,18 +303,17 @@ private fun FileSwipeCardSurface(
 
                 HorizontalDivider(color = MaterialTheme.colorScheme.outline)
 
-                // Live Preview Body
                 FilePreviewContent(
                     item = item,
                     isActive = isActive,
                     isAudioPaused = isAudioPaused,
+                    isFullscreen = false,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth()
                 )
             }
 
-            // KEEP stamp
             if (dragRatio > 0.08f) {
                 Surface(
                     shape = StampShape,
@@ -336,7 +334,6 @@ private fun FileSwipeCardSurface(
                 }
             }
 
-            // TRASH stamp
             if (dragRatio < -0.08f) {
                 Surface(
                     shape = StampShape,

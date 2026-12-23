@@ -36,11 +36,13 @@ class ProgressStore(context: Context) {
 
     private val pendingAdd = LinkedHashSet<String>()
     private val pendingRemove = LinkedHashSet<String>()
+    private var generation: Long = 0L
 
     companion object {
         private val KEY_REVIEWED = stringSetPreferencesKey("reviewed_ids")
         private val KEY_BYTES_FREED = longPreferencesKey("total_bytes_freed")
         private val KEY_FILES_DELETED = longPreferencesKey("total_files_deleted")
+        private const val MAX_STORED_REVIEWED = 5_000
     }
 
     val progressFlow: Flow<StoredProgress> = appContext.siftFilesDataStore.data.map { prefs: Preferences ->
@@ -51,10 +53,19 @@ class ProgressStore(context: Context) {
         )
     }
 
+    fun applyPending(base: Set<String>): Set<String> = synchronized(pendingLock) {
+        if (pendingAdd.isEmpty() && pendingRemove.isEmpty()) return base
+        base.toMutableSet().apply {
+            removeAll(pendingRemove)
+            addAll(pendingAdd)
+        }
+    }
+
     fun queueMarkReviewed(id: String) {
         synchronized(pendingLock) {
             pendingRemove.remove(id)
             pendingAdd.add(id)
+            generation++
         }
     }
 
@@ -62,6 +73,7 @@ class ProgressStore(context: Context) {
         synchronized(pendingLock) {
             pendingAdd.remove(id)
             pendingRemove.add(id)
+            generation++
         }
     }
 
@@ -70,43 +82,56 @@ class ProgressStore(context: Context) {
     }
 
     suspend fun flushNow() {
-        val toAdd: Set<String>
-        val toRemove: Set<String>
-        synchronized(pendingLock) {
-            if (pendingAdd.isEmpty() && pendingRemove.isEmpty()) return
-            toAdd = pendingAdd.toSet()
-            toRemove = pendingRemove.toSet()
-            pendingAdd.clear()
-            pendingRemove.clear()
-        }
-
         diskMutex.withLock {
+            val toAdd: Set<String>
+            val toRemove: Set<String>
+            val gen: Long
+            synchronized(pendingLock) {
+                if (pendingAdd.isEmpty() && pendingRemove.isEmpty()) return@withLock
+                toAdd = pendingAdd.toSet()
+                toRemove = pendingRemove.toSet()
+                gen = generation
+                pendingAdd.clear()
+                pendingRemove.clear()
+            }
+
             try {
                 appContext.siftFilesDataStore.edit { prefs ->
                     val current = (prefs[KEY_REVIEWED] ?: emptySet()).toMutableSet()
                     current.removeAll(toRemove)
                     current.addAll(toAdd)
-                    prefs[KEY_REVIEWED] = current
+                    prefs[KEY_REVIEWED] = capSet(current)
                 }
             } catch (_: Exception) {
                 synchronized(pendingLock) {
-                    pendingAdd.addAll(toAdd)
-                    pendingRemove.addAll(toRemove)
+                    if (generation == gen) {
+                        pendingAdd.addAll(toAdd)
+                        pendingRemove.addAll(toRemove)
+                    }
                 }
             }
         }
     }
 
     suspend fun recordDeletion(deletedIds: Set<String>, freedBytes: Long) {
-        synchronized(pendingLock) {
-            pendingAdd.removeAll(deletedIds)
-            pendingRemove.removeAll(deletedIds)
-        }
         diskMutex.withLock {
+            val toAdd: Set<String>
+            val toRemove: Set<String>
+            synchronized(pendingLock) {
+                pendingAdd.removeAll(deletedIds)
+                pendingRemove.removeAll(deletedIds)
+                toAdd = pendingAdd.toSet()
+                toRemove = pendingRemove.toSet()
+                pendingAdd.clear()
+                pendingRemove.clear()
+                generation++
+            }
             appContext.siftFilesDataStore.edit { prefs ->
                 val current = (prefs[KEY_REVIEWED] ?: emptySet()).toMutableSet()
+                current.removeAll(toRemove)
+                current.addAll(toAdd)
                 current.removeAll(deletedIds)
-                prefs[KEY_REVIEWED] = current
+                prefs[KEY_REVIEWED] = capSet(current)
                 prefs[KEY_BYTES_FREED] = (prefs[KEY_BYTES_FREED] ?: 0L) + freedBytes
                 prefs[KEY_FILES_DELETED] = (prefs[KEY_FILES_DELETED] ?: 0L) + deletedIds.size
             }
@@ -114,14 +139,20 @@ class ProgressStore(context: Context) {
     }
 
     suspend fun resetReviewedProgress() {
-        synchronized(pendingLock) {
-            pendingAdd.clear()
-            pendingRemove.clear()
-        }
         diskMutex.withLock {
+            synchronized(pendingLock) {
+                pendingAdd.clear()
+                pendingRemove.clear()
+                generation++
+            }
             appContext.siftFilesDataStore.edit { prefs ->
                 prefs[KEY_REVIEWED] = emptySet()
             }
         }
+    }
+
+    private fun capSet(set: MutableSet<String>): Set<String> {
+        if (set.size <= MAX_STORED_REVIEWED) return set
+        return set.toList().takeLast(MAX_STORED_REVIEWED).toSet()
     }
 }
