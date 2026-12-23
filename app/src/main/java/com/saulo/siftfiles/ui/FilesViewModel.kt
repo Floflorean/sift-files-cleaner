@@ -13,6 +13,7 @@ import com.saulo.siftfiles.model.FileItem
 import com.saulo.siftfiles.model.GroupMode
 import com.saulo.siftfiles.model.SortOrder
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -89,6 +90,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private var deckSessionCounter: Long = 0L
 
     val hasActiveSafSource: Boolean get() = lastSafTreeUri != null
+    val isSafSource: StateFlow<Boolean> = isSafSourceFlow.asStateFlow()
 
     val stagedTrashFlow: StateFlow<List<FileItem>> = combine(allFilesFlow, trashedIdsFlow) { files, trashed ->
         if (trashed.isEmpty()) emptyList() else files.filter { it.id in trashed }
@@ -179,9 +181,16 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             isLoadingFlow.value = true
-            val scanned = repository.scanDeviceFiles()
-            allFilesFlow.value = scanned
-            isLoadingFlow.value = false
+            try {
+                val scanned = repository.scanDeviceFiles()
+                allFilesFlow.value = scanned
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                // Keep previous list on unexpected error instead of hanging spinner
+            } finally {
+                isLoadingFlow.value = false
+            }
         }
     }
 
@@ -193,9 +202,15 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             isLoadingFlow.value = true
-            val scanned = repository.scanSafTree(treeUri)
-            allFilesFlow.value = scanned
-            isLoadingFlow.value = false
+            try {
+                val scanned = repository.scanSafTree(treeUri)
+                allFilesFlow.value = scanned
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+            } finally {
+                isLoadingFlow.value = false
+            }
         }
     }
 

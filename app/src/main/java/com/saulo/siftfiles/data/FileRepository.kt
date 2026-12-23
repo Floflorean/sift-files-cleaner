@@ -25,6 +25,7 @@ class FileRepository(private val context: Context) {
 
     companion object {
         private const val SECONDS_THRESHOLD = 99_999_999_999L
+        private const val MAX_SCAN_FILES = 15_000
         private val SUPPORTED_EXTS = setOf(
             "pdf",
             "xlsx", "xls", "csv", "tsv",
@@ -33,11 +34,16 @@ class FileRepository(private val context: Context) {
             "txt", "md", "json", "xml", "log", "kt", "java", "py", "js", "ts", "html", "css", "yml", "yaml",
             "png", "jpg", "jpeg", "webp"
         )
+        private val IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp")
     }
 
     suspend fun scanDeviceFiles(): List<FileItem> = withContext(Dispatchers.IO) {
         val result = ArrayList<FileItem>(256)
-        val seenPaths = HashSet<String>(256)
+        val seenPaths = HashSet<String>(512)
+        val monthCache = HashMap<Int, String>(64)
+
+        fun cachedMonthLabel(ym: Int, modMs: Long): String =
+            monthCache.getOrPut(ym) { computeMonthLabel(modMs) }
 
         try {
             val collection = MediaStore.Files.getContentUri("external")
@@ -50,9 +56,10 @@ class FileRepository(private val context: Context) {
                 MediaStore.Files.FileColumns.RELATIVE_PATH,
                 MediaStore.Files.FileColumns.DATA
             )
+            val selection = "${MediaStore.Files.FileColumns.SIZE} > 0"
             val sortOrder = "${MediaStore.Files.FileColumns.SIZE} DESC"
 
-            appContext.contentResolver.query(collection, projection, null, null, sortOrder)?.use { cursor ->
+            appContext.contentResolver.query(collection, projection, selection, null, sortOrder)?.use { cursor ->
                 val idCol = cursor.getColumnIndex(MediaStore.Files.FileColumns._ID)
                 val nameCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DISPLAY_NAME)
                 val mimeCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.MIME_TYPE)
@@ -61,34 +68,44 @@ class FileRepository(private val context: Context) {
                 val relCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.RELATIVE_PATH)
                 val dataCol = cursor.getColumnIndex(MediaStore.Files.FileColumns.DATA)
 
-                while (cursor.moveToNext()) {
+                while (cursor.moveToNext() && result.size < MAX_SCAN_FILES) {
                     currentCoroutineContext().ensureActive()
                     if (idCol < 0 || nameCol < 0) continue
                     val name = cursor.getString(nameCol) ?: continue
                     if (name.startsWith(".")) continue
-                    val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                    val dotIdx = name.lastIndexOf('.')
+                    if (dotIdx <= 0 || dotIdx >= name.lastIndex) continue
+                    val ext = name.substring(dotIdx + 1).lowercase(Locale.ROOT)
                     if (ext !in SUPPORTED_EXTS) continue
 
                     val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
                     if (size <= 0L) continue
 
+                    val relPath = (if (relCol >= 0) cursor.getString(relCol) else null)?.trimEnd('/') ?: ""
+                    val absPath = if (dataCol >= 0) cursor.getString(dataCol)?.takeIf { it.isNotBlank() } else null
+
+                    if (absPath != null) {
+                        if (absPath.contains("/Android/data/") || absPath.contains("/Android/obb/") || absPath.contains("/.")) {
+                            continue
+                        }
+                        // Keep camera rolls & gallery folders in Sift; only include loose images (e.g. Downloads/Documents)
+                        if (ext in IMAGE_EXTS && isGalleryPath(relPath, absPath)) continue
+                        val normPath = absPath.trimEnd('/')
+                        if (!seenPaths.add(normPath)) continue
+                    } else if (ext in IMAGE_EXTS && isGalleryPath(relPath, "")) {
+                        continue
+                    }
+
                     val id = cursor.getLong(idCol)
                     val rawMod = if (modCol >= 0) cursor.getLong(modCol) else 0L
                     val modMs = if (rawMod in 1..SECONDS_THRESHOLD) rawMod * 1000L else rawMod
                     val mime = (if (mimeCol >= 0) cursor.getString(mimeCol) else null) ?: guessMime(ext)
-                    val relPath = (if (relCol >= 0) cursor.getString(relCol) else null)?.trimEnd('/') ?: ""
-                    val absPath = if (dataCol >= 0) cursor.getString(dataCol)?.takeIf { it.isNotBlank() } else null
                     val folder = relPath.substringAfterLast('/').ifBlank {
-                        absPath?.let { File(it).parentFile?.name } ?: "Storage"
+                        absPath?.substringBeforeLast('/')?.substringAfterLast('/')?.ifBlank { "Storage" } ?: "Storage"
                     }
-
-                    if (absPath != null) {
-                        if (absPath.contains("/Android/data/") || absPath.contains("/.")) continue
-                        val canonical = runCatching { File(absPath).canonicalPath }.getOrDefault(absPath)
-                        if (!seenPaths.add(canonical)) continue
-                    }
-
+                    val ym = computeYearMonthInt(modMs)
                     val uri = ContentUris.withAppendedId(collection, id)
+
                     result.add(
                         FileItem(
                             id = "ms_$id",
@@ -101,8 +118,8 @@ class FileRepository(private val context: Context) {
                             lastModifiedMs = modMs,
                             folderName = folder,
                             absolutePath = absPath,
-                            yearMonthInt = computeYearMonthInt(modMs),
-                            monthLabel = computeMonthLabel(modMs)
+                            yearMonthInt = ym,
+                            monthLabel = cachedMonthLabel(ym, modMs)
                         )
                     )
                 }
@@ -111,16 +128,19 @@ class FileRepository(private val context: Context) {
         } catch (_: Exception) {
         }
 
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager()) {
-            val visitedDirs = HashSet<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            Environment.isExternalStorageManager() &&
+            result.size < MAX_SCAN_FILES
+        ) {
+            val visitedDirs = HashSet<String>(64)
             val dirs = listOf(
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS),
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS),
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MUSIC)
             )
             for (dir in dirs) {
-                if (dir != null && dir.exists() && dir.isDirectory) {
-                    walkDirectFolder(dir, result, seenPaths, visitedDirs, depth = 0)
+                if (dir != null && dir.exists() && dir.isDirectory && result.size < MAX_SCAN_FILES) {
+                    walkDirectFolder(dir, result, seenPaths, visitedDirs, monthCache, depth = 0)
                 }
             }
         }
@@ -128,46 +148,66 @@ class FileRepository(private val context: Context) {
         result
     }
 
+    private fun isGalleryPath(relPath: String, absPath: String): Boolean {
+        val p = if (relPath.isNotEmpty()) relPath else absPath
+        return p.startsWith("DCIM", ignoreCase = true) ||
+            p.startsWith("Pictures", ignoreCase = true) ||
+            p.startsWith("Movies", ignoreCase = true) ||
+            p.contains("/DCIM/", ignoreCase = true) ||
+            p.contains("/Pictures/", ignoreCase = true) ||
+            p.contains("/WhatsApp Images", ignoreCase = true) ||
+            p.contains("/WhatsApp Animated", ignoreCase = true) ||
+            p.contains("/Telegram/Telegram Images", ignoreCase = true)
+    }
+
     private suspend fun walkDirectFolder(
         dir: File,
         out: MutableList<FileItem>,
         seenPaths: MutableSet<String>,
         visitedDirs: MutableSet<String>,
+        monthCache: MutableMap<Int, String>,
         depth: Int
     ) {
-        if (depth > 4) return
+        if (depth > 4 || out.size >= MAX_SCAN_FILES) return
         currentCoroutineContext().ensureActive()
-        val canonicalDir = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
-        if (!visitedDirs.add(canonicalDir)) return
+        val dirKey = dir.absolutePath.trimEnd('/')
+        if (!visitedDirs.add(dirKey)) return
 
         val children = dir.listFiles() ?: return
+        val folderName = dir.name.ifBlank { "Storage" }
         for (child in children) {
+            if (out.size >= MAX_SCAN_FILES) return
             currentCoroutineContext().ensureActive()
-            if (child.name.startsWith(".")) continue
+            val name = child.name
+            if (name.startsWith(".")) continue
             if (child.isDirectory) {
-                walkDirectFolder(child, out, seenPaths, visitedDirs, depth + 1)
+                walkDirectFolder(child, out, seenPaths, visitedDirs, monthCache, depth + 1)
             } else if (child.isFile) {
-                val canonical = runCatching { child.canonicalPath }.getOrDefault(child.absolutePath)
-                if (!seenPaths.add(canonical)) continue
-                val ext = child.extension.lowercase(Locale.ROOT)
+                val absPath = child.absolutePath.trimEnd('/')
+                if (!seenPaths.add(absPath)) continue
+                val dotIdx = name.lastIndexOf('.')
+                if (dotIdx <= 0 || dotIdx >= name.lastIndex) continue
+                val ext = name.substring(dotIdx + 1).lowercase(Locale.ROOT)
                 if (ext !in SUPPORTED_EXTS) continue
                 val size = child.length()
                 if (size <= 0L) continue
                 val modMs = child.lastModified()
+                val ym = computeYearMonthInt(modMs)
+                val mLabel = monthCache.getOrPut(ym) { computeMonthLabel(modMs) }
                 out.add(
                     FileItem(
-                        id = "file_$canonical",
+                        id = "file_$absPath",
                         uri = Uri.fromFile(child),
-                        name = child.name,
+                        name = name,
                         extension = ext,
                         category = FileCategory.fromExtension(ext),
                         mimeType = guessMime(ext),
                         sizeBytes = size,
                         lastModifiedMs = modMs,
-                        folderName = child.parentFile?.name ?: "Storage",
-                        absolutePath = canonical,
-                        yearMonthInt = computeYearMonthInt(modMs),
-                        monthLabel = computeMonthLabel(modMs)
+                        folderName = folderName,
+                        absolutePath = absPath,
+                        yearMonthInt = ym,
+                        monthLabel = mLabel
                     )
                 )
             }
@@ -182,8 +222,9 @@ class FileRepository(private val context: Context) {
         }
         val rootName = DocumentFile.fromTreeUri(appContext, treeUri)?.name ?: "Selected Folder"
         val out = ArrayList<FileItem>(128)
-        val visited = HashSet<String>()
-        walkSafCursor(treeUri, rootDocId, rootName, out, visited, depth = 0)
+        val visited = HashSet<String>(64)
+        val monthCache = HashMap<Int, String>(64)
+        walkSafCursor(treeUri, rootDocId, rootName, out, visited, monthCache, depth = 0)
         out
     }
 
@@ -193,9 +234,10 @@ class FileRepository(private val context: Context) {
         folderName: String,
         out: MutableList<FileItem>,
         visited: MutableSet<String>,
+        monthCache: MutableMap<Int, String>,
         depth: Int
     ) {
-        if (depth > 4 || !visited.add(parentDocId)) return
+        if (depth > 4 || out.size >= MAX_SCAN_FILES || !visited.add(parentDocId)) return
         currentCoroutineContext().ensureActive()
 
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
@@ -216,7 +258,7 @@ class FileRepository(private val context: Context) {
                 val sizeCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
                 val modCol = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
 
-                while (cursor.moveToNext()) {
+                while (cursor.moveToNext() && out.size < MAX_SCAN_FILES) {
                     currentCoroutineContext().ensureActive()
                     if (idCol < 0 || nameCol < 0) continue
                     val docId = cursor.getString(idCol) ?: continue
@@ -227,11 +269,15 @@ class FileRepository(private val context: Context) {
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
                         subDirs.add(docId to name)
                     } else {
-                        val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                        val dotIdx = name.lastIndexOf('.')
+                        if (dotIdx <= 0 || dotIdx >= name.lastIndex) continue
+                        val ext = name.substring(dotIdx + 1).lowercase(Locale.ROOT)
                         if (ext !in SUPPORTED_EXTS) continue
                         val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
                         if (size <= 0L) continue
                         val modMs = if (modCol >= 0) cursor.getLong(modCol) else 0L
+                        val ym = computeYearMonthInt(modMs)
+                        val mLabel = monthCache.getOrPut(ym) { computeMonthLabel(modMs) }
                         val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                         out.add(
                             FileItem(
@@ -245,8 +291,8 @@ class FileRepository(private val context: Context) {
                                 lastModifiedMs = modMs,
                                 folderName = folderName,
                                 absolutePath = null,
-                                yearMonthInt = computeYearMonthInt(modMs),
-                                monthLabel = computeMonthLabel(modMs)
+                                yearMonthInt = ym,
+                                monthLabel = mLabel
                             )
                         )
                     }
@@ -255,7 +301,8 @@ class FileRepository(private val context: Context) {
         } catch (_: Exception) {}
 
         for ((subId, subName) in subDirs) {
-            walkSafCursor(treeUri, subId, subName, out, visited, depth + 1)
+            if (out.size >= MAX_SCAN_FILES) break
+            walkSafCursor(treeUri, subId, subName, out, visited, monthCache, depth + 1)
         }
     }
 
@@ -265,7 +312,6 @@ class FileRepository(private val context: Context) {
 
         for (item in items) {
             var ok = false
-            // 1. SAF tree document delete
             if (item.id.startsWith("saf_")) {
                 ok = try {
                     DocumentsContract.deleteDocument(appContext.contentResolver, item.uri)
@@ -276,14 +322,12 @@ class FileRepository(private val context: Context) {
                 }
             }
 
-            // 2. MediaStore content delete
             if (!ok && item.uri.scheme == "content") {
                 try {
                     if (appContext.contentResolver.delete(item.uri, null, null) > 0) ok = true
                 } catch (_: Exception) {}
             }
 
-            // 3. Direct File.delete() + notify MediaScanner so MediaStore doesn't retain ghost rows
             if (!ok && !item.absolutePath.isNullOrBlank()) {
                 try {
                     val f = File(item.absolutePath)

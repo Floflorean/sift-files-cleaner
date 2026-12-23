@@ -147,6 +147,7 @@ private fun SiftFilesApp(
     }
 
     var hasStoragePermission by remember { mutableStateOf(checkHasStoragePermission()) }
+    val isSafSource by viewModel.isSafSource.collectAsStateWithLifecycle()
     var showTrashSheet by remember { mutableStateOf(false) }
 
     val legacyPermLauncher = rememberLauncherForActivityResult(
@@ -193,7 +194,7 @@ private fun SiftFilesApp(
         }
     }
 
-    if (!hasStoragePermission && !viewModel.hasActiveSafSource) {
+    if (!hasStoragePermission && !isSafSource) {
         PermissionGateScreen(
             onGrantAllFiles = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
