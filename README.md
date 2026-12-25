@@ -12,6 +12,16 @@
 
 *Or browse [all releases](https://github.com/Floflorean/sift-files-cleaner/releases) · Looking to clean photos & videos? Check out [Sift](https://github.com/Floflorean/sift-gallery-cleaner).*
 
+<br />
+
+<p align="center">
+  <img src="screenshots/home-dark.png" alt="Sift Files AMOLED Dark Home" width="250" />
+  &nbsp;&nbsp;
+  <img src="screenshots/deck-dark.png" alt="Sift Files Built-in PDF Preview Deck" width="250" />
+  &nbsp;&nbsp;
+  <img src="screenshots/home-light.png" alt="Sift Files Light Theme" width="250" />
+</p>
+
 </div>
 
 ---
