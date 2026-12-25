@@ -31,21 +31,27 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Sort
 import androidx.compose.material.icons.outlined.CalendarMonth
-import androidx.compose.material.icons.outlined.Category
 import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.rounded.AudioFile
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CalendarMonth
-import androidx.compose.material.icons.rounded.Category
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.TableChart
 import androidx.compose.material.icons.rounded.VisibilityOff
@@ -53,13 +59,18 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -100,7 +111,9 @@ import com.saulo.siftfiles.ui.theme.TabularStyle
 import kotlin.math.roundToInt
 
 private val BucketShape = RoundedCornerShape(16.dp)
+private val BucketIconShape = RoundedCornerShape(12.dp)
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(
     state: HomeUiState,
@@ -122,12 +135,59 @@ fun HomeScreen(
     val haptics = rememberAppHaptics()
     val density = LocalDensity.current
 
-    var menuExpanded by remember { mutableStateOf(false) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
+
+    val filteredSizeLabel = remember(state.filteredSizeBytes) {
+        formatByteSize(state.filteredSizeBytes)
+    }
+    val trashSizeLabel = remember(state.stagedTrashBytes) {
+        formatByteSize(state.stagedTrashBytes)
+    }
 
     val navBottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
     val pillBottomPadding = if (navBottom > 24.dp) navBottom + 10.dp else maxOf(navBottom, 16.dp)
     val bottomClearance = pillBottomPadding + 68.dp
+
+    if (showSettingsSheet) {
+        SiftFilesSettingsSheet(
+            hideReviewed = state.hideReviewed,
+            sortOrder = state.sortOrder,
+            activeSourceLabel = state.activeSourceLabel,
+            isSafSource = state.isSafSource,
+            hasStoragePermission = hasStoragePermission,
+            onToggleHideReviewed = {
+                haptics.toggle(!state.hideReviewed)
+                onToggleHideReviewed()
+            },
+            onSelectSortOrder = { order ->
+                haptics.tick()
+                onSelectSortOrder(order)
+            },
+            onRescan = {
+                haptics.tick()
+                showSettingsSheet = false
+                onRescan()
+            },
+            onPickFolder = {
+                haptics.tick()
+                showSettingsSheet = false
+                onPickFolder()
+            },
+            onSwitchToDeviceStorage = {
+                haptics.tick()
+                showSettingsSheet = false
+                onSwitchToDeviceStorage()
+            },
+            onResetProgress = {
+                haptics.tick()
+                showSettingsSheet = false
+                showResetDialog = true
+            },
+            onDismiss = { showSettingsSheet = false }
+        )
+    }
 
     if (showResetDialog) {
         AlertDialog(
@@ -166,7 +226,7 @@ fun HomeScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // Symmetrical top bar: ThemeArtPill <-> centered "Sift Files" <-> borderless (Trash | ⋮) capsule
+            // Identical skeleton to Sift: ThemeArtPill <-> centered "Sift Files" + count <-> borderless (Sort | ⋮)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -190,9 +250,14 @@ fun HomeScreen(
                         maxLines = 1
                     )
                     Text(
-                        text = state.activeSourceLabel,
+                        text = if (state.isSafSource) {
+                            "${state.activeSourceLabel} · ${state.filteredCount} files · $filteredSizeLabel"
+                        } else {
+                            "${state.filteredCount} files · $filteredSizeLabel"
+                        },
                         color = colors.textSecondary,
                         fontSize = 11.sp,
+                        style = TabularStyle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -216,24 +281,12 @@ fun HomeScreen(
                             modifier = Modifier.weight(1f).fillMaxHeight(),
                             contentAlignment = Alignment.Center
                         ) {
-                            Box {
-                                Icon(
-                                    imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = if (state.stagedTrashCount > 0) colors.coral else colors.textSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                if (state.stagedTrashCount > 0) {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .offset(x = 2.dp, y = (-1).dp)
-                                            .size(6.dp)
-                                            .clip(CircleShape)
-                                            .background(colors.coral)
-                                    )
-                                }
-                            }
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.Sort,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
                         }
                         VerticalDivider(
                             modifier = Modifier.height(14.dp),
@@ -263,7 +316,7 @@ fun HomeScreen(
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .semantics {
-                                    contentDescription = "Trash review (${state.stagedTrashCount})"
+                                    contentDescription = "Sort order"
                                     role = Role.Button
                                 }
                                 .clickable(
@@ -271,7 +324,7 @@ fun HomeScreen(
                                     indication = null
                                 ) {
                                     haptics.tick()
-                                    onOpenTrash()
+                                    showSortMenu = true
                                 }
                         )
                         Box(
@@ -279,7 +332,7 @@ fun HomeScreen(
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .semantics {
-                                    contentDescription = "More options"
+                                    contentDescription = "Settings"
                                     role = Role.Button
                                 }
                                 .clickable(
@@ -287,94 +340,105 @@ fun HomeScreen(
                                     indication = null
                                 ) {
                                     haptics.tick()
-                                    menuExpanded = true
+                                    showSettingsSheet = true
                                 }
                         )
                     }
 
                     DropdownMenu(
-                        expanded = menuExpanded,
-                        onDismissRequest = { menuExpanded = false },
+                        expanded = showSortMenu,
+                        onDismissRequest = { showSortMenu = false },
+                        shape = RoundedCornerShape(16.dp),
                         containerColor = if (colors.isDark) colors.surfaceHigh else colors.surface
                     ) {
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = if (state.hideReviewed) "✓ Hide reviewed" else "Hide reviewed",
-                                    color = if (state.hideReviewed) colors.accent else colors.textPrimary,
-                                    fontWeight = if (state.hideReviewed) FontWeight.SemiBold else FontWeight.Normal
-                                )
-                            },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Rounded.VisibilityOff,
-                                    contentDescription = null,
-                                    tint = if (state.hideReviewed) colors.accent else colors.textSecondary
-                                )
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onToggleHideReviewed()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Rescan files", color = colors.textPrimary) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.Refresh, contentDescription = null, tint = colors.textSecondary)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onRescan()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Pick a folder", color = colors.textPrimary) },
-                            leadingIcon = {
-                                Icon(Icons.Rounded.FolderOpen, contentDescription = null, tint = colors.textSecondary)
-                            },
-                            onClick = {
-                                menuExpanded = false
-                                onPickFolder()
-                            }
-                        )
-                        if (state.isSafSource && hasStoragePermission) {
-                            DropdownMenuItem(
-                                text = { Text("Switch to All Storage", color = colors.accent) },
-                                onClick = {
-                                    menuExpanded = false
-                                    onSwitchToDeviceStorage()
-                                }
-                            )
-                        }
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
                         SortOrder.entries.forEach { order ->
+                            val isSelected = order == state.sortOrder
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = if (order == state.sortOrder) "✓ Sort: ${order.label}" else "Sort: ${order.label}",
-                                        color = if (order == state.sortOrder) colors.accent else colors.textPrimary,
-                                        fontWeight = if (order == state.sortOrder) FontWeight.SemiBold else FontWeight.Normal
+                                        text = order.label,
+                                        color = if (isSelected) colors.accent else colors.textPrimary,
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
                                     )
                                 },
+                                trailingIcon = if (isSelected) {
+                                    {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = null,
+                                            tint = colors.accent,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                    }
+                                } else {
+                                    null
+                                },
                                 onClick = {
-                                    menuExpanded = false
+                                    haptics.tick()
+                                    showSortMenu = false
                                     onSelectSortOrder(order)
                                 }
                             )
                         }
-                        HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
-                        DropdownMenuItem(
-                            text = { Text("Reset reviewed progress", color = colors.coral) },
-                            onClick = {
-                                menuExpanded = false
-                                showResetDialog = true
-                            }
-                        )
                     }
                 }
             }
 
             HorizontalDivider(thickness = 0.5.dp, color = colors.divider)
+
+            // Borderless tonal type filter pills (exact same position & rhythm as Sift!)
+            val categories = remember {
+                listOf<FileCategory?>(
+                    null,
+                    FileCategory.PDF,
+                    FileCategory.SPREADSHEET,
+                    FileCategory.WORD,
+                    FileCategory.AUDIO,
+                    FileCategory.TEXT,
+                    FileCategory.IMAGE
+                )
+            }
+            LazyRow(
+                modifier = Modifier.fillMaxWidth(),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(categories, key = { it?.name ?: "ALL" }, contentType = { "filter_chip" }) { cat ->
+                    val count = if (cat == null) state.totalFiles else (state.categoryCounts[cat] ?: 0)
+                    if (cat == null || count > 0) {
+                        val isSelected = state.selectedCategory == cat
+                        val interaction = remember { MutableInteractionSource() }
+                        Box(
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 44.dp)
+                                .clickable(interactionSource = interaction, indication = null) {
+                                    haptics.tick()
+                                    onSelectCategory(cat)
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .height(32.dp)
+                                    .tactileScale(interaction, 0.95f)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(if (isSelected) colors.accentSoft else colors.surfaceCard)
+                                    .padding(horizontal = 14.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = cat?.label ?: "All",
+                                    color = if (isSelected) colors.accentOnSoft else colors.textSecondary,
+                                    fontSize = 12.sp,
+                                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             if (state.isLoading) {
                 Box(
@@ -394,70 +458,54 @@ fun HomeScreen(
                     contentPadding = PaddingValues(
                         start = 16.dp,
                         end = 16.dp,
-                        top = 14.dp,
+                        top = 6.dp,
                         bottom = bottomClearance
                     ),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxSize()
                 ) {
-                    // Clean borderless 4-stat strip (no Quick Clean button clutter!)
-                    item(key = "summary") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(BucketShape)
-                                .background(colors.surfaceCard)
-                                .padding(vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            MetricCol("FILES", "${state.totalFiles}", colors.textPrimary, Modifier.weight(1f))
-                            VerticalDivider(modifier = Modifier.height(30.dp), thickness = 0.5.dp, color = colors.divider)
-                            MetricCol("REVIEWED", "${state.reviewedCount}/${state.totalFiles}", colors.green, Modifier.weight(1f))
-                            VerticalDivider(modifier = Modifier.height(30.dp), thickness = 0.5.dp, color = colors.divider)
-                            MetricCol("STAGED", formatByteSize(state.stagedTrashBytes), if (state.stagedTrashCount > 0) colors.coral else colors.textPrimary, Modifier.weight(1f))
-                            VerticalDivider(modifier = Modifier.height(30.dp), thickness = 0.5.dp, color = colors.divider)
-                            MetricCol("TOTAL", formatByteSize(state.totalSizeBytes), colors.textPrimary, Modifier.weight(1f))
-                        }
-                    }
-
-                    // Borderless tonal filter chips: Hide reviewed + categories
-                    item(key = "categories") {
-                        val categories = listOf<FileCategory?>(
-                            null,
-                            FileCategory.PDF,
-                            FileCategory.SPREADSHEET,
-                            FileCategory.WORD,
-                            FileCategory.AUDIO,
-                            FileCategory.TEXT,
-                            FileCategory.IMAGE
-                        )
-                        LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            item(key = "HIDE_REVIEWED") {
-                                FilterPill(
-                                    label = if (state.hideReviewed) "Hiding reviewed" else "Hide reviewed",
-                                    selected = state.hideReviewed,
-                                    icon = Icons.Rounded.VisibilityOff,
-                                    onClick = {
+                    if (state.stagedTrashCount > 0) {
+                        item(key = "trash_pill", contentType = "trash_pill") {
+                            val trashInteraction = remember { MutableInteractionSource() }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tactileScale(trashInteraction, 0.98f)
+                                    .clip(BucketShape)
+                                    .background(colors.coralSoft)
+                                    .clickable(interactionSource = trashInteraction, indication = null) {
                                         haptics.tick()
-                                        onToggleHideReviewed()
+                                        onOpenTrash()
                                     }
-                                )
-                            }
-                            items(categories, key = { it?.name ?: "ALL" }) { cat ->
-                                val count = if (cat == null) state.totalFiles else (state.categoryCounts[cat] ?: 0)
-                                if (cat == null || count > 0) {
-                                    FilterPill(
-                                        label = "${cat?.label ?: "All"} ($count)",
-                                        selected = state.selectedCategory == cat,
-                                        onClick = {
-                                            haptics.tick()
-                                            onSelectCategory(cat)
-                                        }
+                                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.DeleteOutline,
+                                        contentDescription = null,
+                                        tint = colors.coral,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Text(
+                                        text = "Review Trash (${state.stagedTrashCount})",
+                                        color = colors.coral,
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        style = TabularStyle
                                     )
                                 }
+                                Text(
+                                    text = trashSizeLabel,
+                                    color = colors.coral,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    style = TabularStyle
+                                )
                             }
                         }
                     }
@@ -469,22 +517,28 @@ fun HomeScreen(
                                     .fillMaxWidth()
                                     .clip(BucketShape)
                                     .background(colors.surfaceCard)
-                                    .padding(24.dp),
+                                    .padding(28.dp),
                                 contentAlignment = Alignment.Center
                             ) {
                                 Column(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.AutoAwesome,
+                                        contentDescription = null,
+                                        tint = colors.accent,
+                                        modifier = Modifier.size(32.dp)
+                                    )
                                     if (state.hideReviewed && state.totalFiles > 0) {
                                         Text(
-                                            text = "All files reviewed",
+                                            text = "Nothing left to clean here",
                                             color = colors.textPrimary,
                                             fontSize = 15.sp,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "Every file in this view has been reviewed.",
+                                            text = "Try switching filters or showing reviewed items in Settings.",
                                             color = colors.textSecondary,
                                             fontSize = 12.sp
                                         )
@@ -502,7 +556,7 @@ fun HomeScreen(
                                             fontWeight = FontWeight.SemiBold
                                         )
                                         Text(
-                                            text = "Open the menu to pick Downloads or Documents, or grant All Files Access.",
+                                            text = "Open Settings to pick Downloads or Documents, or grant All Files Access.",
                                             color = colors.textSecondary,
                                             fontSize = 12.sp
                                         )
@@ -520,6 +574,8 @@ fun HomeScreen(
                         items(state.buckets, key = { it.id }, contentType = { "bucket" }) { bucket ->
                             BucketCard(
                                 bucket = bucket,
+                                groupMode = state.groupMode,
+                                selectedCategory = state.selectedCategory,
                                 onClick = {
                                     haptics.tick()
                                     onOpenBucket(bucket)
@@ -531,7 +587,7 @@ fun HomeScreen(
             }
         }
 
-        // Concentric borderless Instagram icon-only floating pill (Type · Folder · Month · Random)
+        // Identical 3-tab concentric Instagram floating pill to Sift (By Month · By Folder · Random)
         var pillInnerWidthPx by remember { mutableIntStateOf(0) }
         val selectedIdx = GroupMode.entries.indexOf(state.groupMode).coerceAtLeast(0)
         val animatedIdx by animateFloatAsState(
@@ -593,9 +649,8 @@ fun HomeScreen(
                         GroupMode.entries.forEach { mode ->
                             val isSelected = state.groupMode == mode
                             val icon = when (mode) {
-                                GroupMode.TYPE -> if (isSelected) Icons.Rounded.Category else Icons.Outlined.Category
-                                GroupMode.FOLDER -> if (isSelected) Icons.Rounded.Folder else Icons.Outlined.Folder
                                 GroupMode.MONTH -> if (isSelected) Icons.Rounded.CalendarMonth else Icons.Outlined.CalendarMonth
+                                GroupMode.FOLDER -> if (isSelected) Icons.Rounded.Folder else Icons.Outlined.Folder
                                 GroupMode.RANDOM -> Icons.Rounded.Shuffle
                             }
                             FilesFloatingNavItem(
@@ -616,47 +671,344 @@ fun HomeScreen(
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun FilterPill(
-    label: String,
-    selected: Boolean,
-    icon: ImageVector? = null,
-    onClick: () -> Unit
+private fun SiftFilesSettingsSheet(
+    hideReviewed: Boolean,
+    sortOrder: SortOrder,
+    activeSourceLabel: String,
+    isSafSource: Boolean,
+    hasStoragePermission: Boolean,
+    onToggleHideReviewed: () -> Unit,
+    onSelectSortOrder: (SortOrder) -> Unit,
+    onRescan: () -> Unit,
+    onPickFolder: () -> Unit,
+    onSwitchToDeviceStorage: () -> Unit,
+    onResetProgress: () -> Unit,
+    onDismiss: () -> Unit
 ) {
     val colors = SiftFilesTheme.colors
-    val interaction = remember { MutableInteractionSource() }
-    Box(
-        modifier = Modifier
-            .defaultMinSize(minHeight = 44.dp)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
-        contentAlignment = Alignment.Center
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    var sortDropdownExpanded by remember { mutableStateOf(false) }
+
+    val sheetBg = if (colors.isDark) Color(0xFF0A0C0F) else colors.bg
+    val groupBg = if (colors.isDark) Color(0xFF15191F) else colors.surfaceCard
+    val controlBg = if (colors.isDark) Color(0xFF20262F) else colors.surfaceHigh
+    val iconTint = colors.navIcon
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = sheetBg,
+        contentColor = colors.textPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
-        Row(
+        Column(
             modifier = Modifier
-                .height(32.dp)
-                .tactileScale(interaction, 0.95f)
-                .clip(RoundedCornerShape(999.dp))
-                .background(if (selected) colors.accentSoft else colors.surfaceCard)
-                .padding(horizontal = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (selected) colors.accentOnSoft else colors.textSecondary,
-                    modifier = Modifier.size(14.dp)
-                )
-            }
             Text(
-                text = label,
-                color = if (selected) colors.accentOnSoft else colors.textSecondary,
-                fontSize = 12.sp,
-                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                style = TabularStyle,
-                maxLines = 1
+                text = "Settings",
+                color = colors.textPrimary,
+                fontSize = 19.sp,
+                fontWeight = FontWeight.SemiBold,
+                letterSpacing = (-0.2).sp,
+                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
             )
+
+            // Group 1: Preferences (Hide reviewed switch + Sort order dropdown)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(groupBg)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onToggleHideReviewed)
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.VisibilityOff,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hide reviewed",
+                            color = colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = "Hide groups with nothing left to review",
+                            color = colors.textSecondary,
+                            fontSize = 12.sp
+                        )
+                    }
+                    Switch(
+                        checked = hideReviewed,
+                        onCheckedChange = { onToggleHideReviewed() },
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = colors.accentSolid,
+                            checkedBorderColor = Color.Transparent,
+                            uncheckedThumbColor = if (colors.isDark) Color(0xFFB6BDC6) else Color.White,
+                            uncheckedTrackColor = controlBg,
+                            uncheckedBorderColor = Color.Transparent
+                        )
+                    )
+                }
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = colors.divider,
+                    modifier = Modifier.padding(start = 51.dp, end = 16.dp)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { sortDropdownExpanded = true }
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Sort,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Text(
+                        text = "Sort order",
+                        color = colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(controlBg)
+                                .clickable { sortDropdownExpanded = true }
+                                .padding(start = 12.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = sortOrder.label,
+                                color = colors.textPrimary,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = colors.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = sortDropdownExpanded,
+                            onDismissRequest = { sortDropdownExpanded = false },
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = controlBg
+                        ) {
+                            SortOrder.entries.forEach { order ->
+                                val isSelected = order == sortOrder
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = order.label,
+                                            color = if (isSelected) colors.accent else colors.textPrimary,
+                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                        )
+                                    },
+                                    trailingIcon = if (isSelected) {
+                                        {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Check,
+                                                contentDescription = null,
+                                                tint = colors.accent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    } else {
+                                        null
+                                    },
+                                    onClick = {
+                                        sortDropdownExpanded = false
+                                        onSelectSortOrder(order)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Group 2: Storage & library actions
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(groupBg)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onRescan)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Refresh,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Text(
+                        text = "Rescan files",
+                        color = colors.textPrimary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textTertiary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                HorizontalDivider(
+                    thickness = 0.5.dp,
+                    color = colors.divider,
+                    modifier = Modifier.padding(start = 51.dp, end = 16.dp)
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onPickFolder)
+                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FolderOpen,
+                        contentDescription = null,
+                        tint = iconTint,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Pick a folder",
+                            color = colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                        Text(
+                            text = activeSourceLabel,
+                            color = colors.textSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.textTertiary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+
+                if (isSafSource && hasStoragePermission) {
+                    HorizontalDivider(
+                        thickness = 0.5.dp,
+                        color = colors.divider,
+                        modifier = Modifier.padding(start = 51.dp, end = 16.dp)
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(onClick = onSwitchToDeviceStorage)
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.PhoneAndroid,
+                            contentDescription = null,
+                            tint = iconTint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Text(
+                            text = "Switch to device storage",
+                            color = colors.textPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Rounded.ChevronRight,
+                            contentDescription = null,
+                            tint = colors.textTertiary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+
+            // Group 3: Destructive
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(groupBg)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable(onClick = onResetProgress)
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.RestartAlt,
+                        contentDescription = null,
+                        tint = colors.coral,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    Text(
+                        text = "Reset reviewed progress",
+                        color = colors.coral,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Medium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Icon(
+                        imageVector = Icons.Rounded.ChevronRight,
+                        contentDescription = null,
+                        tint = colors.coral.copy(alpha = 0.6f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
         }
     }
 }
@@ -707,112 +1059,101 @@ private fun FilesFloatingNavItem(
 }
 
 @Composable
-private fun MetricCol(
-    label: String,
-    value: String,
-    valueColor: Color,
-    modifier: Modifier = Modifier
+private fun BucketCard(
+    bucket: FileBucket,
+    groupMode: GroupMode,
+    selectedCategory: FileCategory?,
+    onClick: () -> Unit
 ) {
     val colors = SiftFilesTheme.colors
-    Column(
-        modifier = modifier.padding(horizontal = 6.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(2.dp)
-    ) {
-        Text(
-            text = label,
-            color = colors.textSecondary,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Medium,
-            letterSpacing = 0.3.sp,
-            maxLines = 1
-        )
-        Text(
-            text = value,
-            color = valueColor,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold,
-            style = TabularStyle,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-@Composable
-private fun BucketCard(bucket: FileBucket, onClick: () -> Unit) {
-    val colors = SiftFilesTheme.colors
+    val isRandom = groupMode == GroupMode.RANDOM
     val progress = if (bucket.totalCount > 0) bucket.reviewedCount.toFloat() / bucket.totalCount else 0f
-    val remText = if (bucket.remainingCount == 0) {
-        val plural = if (bucket.totalCount == 1) "1 file" else "${bucket.totalCount} files"
-        "$plural · All reviewed"
-    } else {
-        val plural = if (bucket.remainingCount == 1) "1 file" else "${bucket.remainingCount} files"
-        "$plural left of ${bucket.totalCount}"
+    val isCompleted = bucket.totalCount > 0 && bucket.remainingCount == 0
+    val leadingIcon = when {
+        isRandom -> Icons.Rounded.Shuffle
+        selectedCategory != null -> categoryIcon(selectedCategory)
+        groupMode == GroupMode.MONTH -> Icons.Rounded.CalendarMonth
+        else -> Icons.Rounded.Folder
     }
 
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .clip(BucketShape)
             .background(colors.surfaceCard)
             .clickable(onClick = onClick)
-            .padding(14.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        Box(
+            modifier = Modifier
+                .size(58.dp)
+                .clip(BucketIconShape)
+                .background(colors.surfaceHigh),
+            contentAlignment = Alignment.Center
         ) {
-            Box(
-                modifier = Modifier
-                    .size(40.dp)
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(colors.accentSoft),
-                contentAlignment = Alignment.Center
+            Icon(
+                imageVector = leadingIcon,
+                contentDescription = null,
+                tint = colors.navIcon,
+                modifier = Modifier.size(24.dp)
+            )
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = categoryIcon(bucket.categoryIcon),
-                    contentDescription = null,
-                    tint = colors.accent,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = bucket.title,
                     color = colors.textPrimary,
                     fontSize = 15.sp,
                     fontWeight = FontWeight.SemiBold,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                Text(
-                    text = remText,
-                    color = colors.textSecondary,
-                    fontSize = 12.sp,
-                    style = TabularStyle
-                )
+                if (isCompleted && !isRandom) {
+                    Icon(
+                        imageVector = Icons.Rounded.CheckCircle,
+                        contentDescription = "Completed",
+                        tint = colors.green,
+                        modifier = Modifier.size(17.dp)
+                    )
+                }
             }
+
             Text(
-                text = bucket.formattedSize,
+                text = if (isRandom) {
+                    bucket.formattedSize
+                } else {
+                    "${bucket.remainingCount} left of ${bucket.totalCount} · ${bucket.formattedSize}"
+                },
                 color = colors.textSecondary,
-                fontSize = 13.sp,
-                fontWeight = FontWeight.SemiBold,
+                fontSize = 12.sp,
                 style = TabularStyle
             )
+
+            if (!isRandom) {
+                LinearProgressIndicator(
+                    progress = { progress.coerceIn(0f, 1f) },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(CircleShape),
+                    color = if (isCompleted) colors.green else colors.accent,
+                    trackColor = colors.surfaceHigh,
+                    gapSize = 0.dp,
+                    drawStopIndicator = {}
+                )
+            }
         }
-        LinearProgressIndicator(
-            progress = { progress.coerceIn(0f, 1f) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(4.dp)
-                .clip(CircleShape),
-            color = if (bucket.remainingCount == 0) colors.green else colors.accent,
-            trackColor = colors.surfaceHigh,
-            gapSize = 0.dp,
-            drawStopIndicator = {}
-        )
     }
 }
 

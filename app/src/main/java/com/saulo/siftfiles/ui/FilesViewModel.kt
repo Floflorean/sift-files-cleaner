@@ -29,6 +29,8 @@ import kotlinx.coroutines.withContext
 data class HomeUiState(
     val isLoading: Boolean = true,
     val totalFiles: Int = 0,
+    val filteredCount: Int = 0,
+    val filteredSizeBytes: Long = 0L,
     val reviewedCount: Int = 0,
     val totalSizeBytes: Long = 0L,
     val stagedTrashCount: Int = 0,
@@ -36,8 +38,8 @@ data class HomeUiState(
     val lifetimeBytesFreed: Long = 0L,
     val selectedCategory: FileCategory? = null,
     val categoryCounts: Map<FileCategory, Int> = emptyMap(),
-    val groupMode: GroupMode = GroupMode.TYPE,
-    val sortOrder: SortOrder = SortOrder.LARGEST,
+    val groupMode: GroupMode = GroupMode.MONTH,
+    val sortOrder: SortOrder = SortOrder.NEWEST,
     val buckets: List<FileBucket> = emptyList(),
     val activeSourceLabel: String = "Device Storage",
     val isSafSource: Boolean = false,
@@ -71,8 +73,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private val sourceLabelFlow = MutableStateFlow("Device Storage")
     private val isSafSourceFlow = MutableStateFlow(false)
     private val selectedCategoryFlow = MutableStateFlow<FileCategory?>(null)
-    private val groupModeFlow = MutableStateFlow(GroupMode.TYPE)
-    private val sortOrderFlow = MutableStateFlow(SortOrder.LARGEST)
+    private val groupModeFlow = MutableStateFlow(GroupMode.MONTH)
+    private val sortOrderFlow = MutableStateFlow(SortOrder.NEWEST)
     private val trashedIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     private val reviewedMemoryFlow = MutableStateFlow<Set<String>>(emptySet())
     private val lifetimeFreedFlow = MutableStateFlow(0L)
@@ -134,11 +136,15 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val filtered = if (selectedCat == null) files else files.filter { it.category == selectedCat }
-        val buckets = buildBuckets(filtered, groupMode, reviewed, trashed, hideReviewed)
+        var filteredBytes = 0L
+        for (f in filtered) filteredBytes += f.sizeBytes
+        val buckets = buildBuckets(filtered, groupMode, sortOrder, selectedCat, reviewed, trashed, hideReviewed)
 
         HomeUiState(
             isLoading = loading,
             totalFiles = files.size,
+            filteredCount = filtered.size,
+            filteredSizeBytes = filteredBytes,
             reviewedCount = reviewedCount,
             totalSizeBytes = totalBytes,
             stagedTrashCount = stagedCount,
@@ -289,7 +295,6 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 val matching = when {
                     bucket.isRandom -> filtered
-                    mode == GroupMode.TYPE -> filtered.filter { it.category.name == bucket.id }
                     mode == GroupMode.FOLDER -> filtered.filter { it.folderName == bucket.id }
                     mode == GroupMode.MONTH -> filtered.filter { it.yearMonthInt.toString() == bucket.id }
                     else -> filtered
@@ -453,6 +458,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private fun buildBuckets(
         files: List<FileItem>,
         mode: GroupMode,
+        sortOrder: SortOrder,
+        selectedCategory: FileCategory?,
         reviewed: Set<String>,
         trashed: Set<String>,
         hideReviewed: Boolean
@@ -467,7 +474,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 FileBucket(
                     id = "random_25",
                     title = "Random $takeN Mix",
-                    categoryIcon = FileCategory.OTHER,
+                    categoryIcon = selectedCategory ?: FileCategory.OTHER,
                     totalCount = files.size,
                     reviewedCount = files.size - unreviewedCount,
                     totalSizeBytes = totalBytes,
@@ -479,7 +486,6 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val groups = LinkedHashMap<String, MutableList<FileItem>>()
         for (f in files) {
             val key = when (mode) {
-                GroupMode.TYPE -> f.category.name
                 GroupMode.FOLDER -> f.folderName
                 GroupMode.MONTH -> f.yearMonthInt.toString()
                 GroupMode.RANDOM -> "random"
@@ -490,12 +496,11 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         val list = groups.map { (key, items) ->
             val first = items.first()
             val title = when (mode) {
-                GroupMode.TYPE -> first.category.label
                 GroupMode.FOLDER -> first.folderName
                 GroupMode.MONTH -> first.monthLabel
                 GroupMode.RANDOM -> "Random"
             }
-            val iconCat = if (mode == GroupMode.TYPE) first.category else FileCategory.OTHER
+            val iconCat = selectedCategory ?: FileCategory.OTHER
             val revCount = items.count { it.id in reviewed || it.id in trashed }
             val bytes = items.sumOf { it.sizeBytes }
             FileBucket(
@@ -511,10 +516,19 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             if (hideReviewed) buckets.filter { it.remainingCount > 0 } else buckets
         }
 
-        return if (mode == GroupMode.MONTH) {
-            list.sortedByDescending { it.numericSortKey }
-        } else {
-            list.sortedByDescending { it.totalSizeBytes }
+        return when (mode) {
+            GroupMode.MONTH -> when (sortOrder) {
+                SortOrder.NEWEST -> list.sortedByDescending { it.numericSortKey }
+                SortOrder.OLDEST -> list.sortedBy { it.numericSortKey }
+                SortOrder.LARGEST -> list.sortedByDescending { it.totalSizeBytes }
+                SortOrder.NAME -> list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+            }
+            GroupMode.FOLDER -> when (sortOrder) {
+                SortOrder.LARGEST -> list.sortedByDescending { it.totalSizeBytes }
+                SortOrder.NAME -> list.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.title })
+                else -> list.sortedByDescending { it.totalCount }
+            }
+            GroupMode.RANDOM -> list
         }
     }
 

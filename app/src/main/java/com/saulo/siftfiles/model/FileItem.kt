@@ -30,9 +30,8 @@ enum class FileCategory(val label: String, val badge: String) {
 }
 
 enum class GroupMode(val label: String) {
-    TYPE("Type"),
-    FOLDER("Folder"),
-    MONTH("Month"),
+    MONTH("By Month"),
+    FOLDER("By Folder"),
     RANDOM("Random")
 }
 
@@ -123,7 +122,10 @@ fun computeYearMonthInt(tsMs: Long): Int {
 fun computeMonthLabel(tsMs: Long): String {
     if (tsMs <= 0L) return "Unknown Date"
     return try {
-        Instant.ofEpochMilli(tsMs).atZone(ZoneId.systemDefault()).format(MONTH_FORMATTER)
+        Instant.ofEpochMilli(tsMs)
+            .atZone(ZoneId.systemDefault())
+            .format(MONTH_FORMATTER)
+            .replaceFirstChar { it.titlecase(Locale.getDefault()) }
     } catch (_: DateTimeException) {
         "Unknown Date"
     }
