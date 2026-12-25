@@ -1,79 +1,154 @@
 package com.saulo.siftfiles.ui.theme
 
-import android.os.Build
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
 
-private val DarkFallbackScheme = darkColorScheme(
-    primary = Color(0xFF4D8BFF),
-    onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFF1D3557),
-    onPrimaryContainer = Color(0xFFD6E4FF),
-    secondary = Color(0xFF94A3B8),
-    onSecondary = Color(0xFF0F172A),
-    background = Color(0xFF141517),
-    onBackground = Color(0xFFF2F4F8),
-    surface = Color(0xFF1B1D21),
-    onSurface = Color(0xFFF2F4F8),
-    surfaceVariant = Color(0xFF23262C),
-    onSurfaceVariant = Color(0xFF9AA2B1),
-    outline = Color(0xFF2E333C),
-    error = Color(0xFFF87171),
-    onError = Color(0xFF1F0808),
-    errorContainer = Color(0xFF451A1A),
-    onErrorContainer = Color(0xFFFECACA)
+val TabularStyle = TextStyle(fontFeatureSettings = "tnum")
+
+val KeepGreen = Color(0xFF34D399)
+val TrashRed = Color(0xFFFB7185)
+
+@Immutable
+data class SiftFilesColors(
+    val isDark: Boolean,
+    val bg: Color,
+    val surface: Color,
+    val surfaceCard: Color,
+    val surfaceHigh: Color,
+    val floatingPillBg: Color,
+    val navIndicator: Color,
+    val navIcon: Color,
+    val divider: Color,
+    val textPrimary: Color,
+    val textSecondary: Color,
+    val textTertiary: Color,
+    val accent: Color,
+    val accentSolid: Color,
+    val onAccentSolid: Color,
+    val accentSoft: Color,
+    val accentOnSoft: Color,
+    val green: Color,
+    val coral: Color,
+    val coralSoft: Color
 )
 
-private val LightFallbackScheme = lightColorScheme(
+private val AmoledPalette = SiftFilesColors(
+    isDark = true,
+    bg = Color(0xFF000000),
+    surface = Color(0xFF000000),
+    surfaceCard = Color(0xFF0F1215),
+    surfaceHigh = Color(0xFF171B20),
+    floatingPillBg = Color(0xFF1A1D21).copy(alpha = 0.96f),
+    navIndicator = Color.White.copy(alpha = 0.14f),
+    navIcon = Color.White,
+    divider = Color.White.copy(alpha = 0.08f),
+    textPrimary = Color(0xFFF5F5F7),
+    textSecondary = Color(0xFF949BA3),
+    textTertiary = Color(0xFF6E7680),
+    accent = Color(0xFF4D8BFF),
+    accentSolid = Color(0xFF2563EB),
+    onAccentSolid = Color(0xFFFFFFFF),
+    accentSoft = Color(0xFF102240),
+    accentOnSoft = Color(0xFFD6E4FF),
+    green = KeepGreen,
+    coral = TrashRed,
+    coralSoft = Color(0xFF2D0F16)
+)
+
+private val LightPalette = SiftFilesColors(
+    isDark = false,
+    bg = Color(0xFFF5F5F7),
+    surface = Color(0xFFFFFFFF),
+    surfaceCard = Color(0xFFFFFFFF),
+    surfaceHigh = Color(0xFFEFEFF3),
+    floatingPillBg = Color(0xFFFFFFFF).copy(alpha = 0.96f),
+    navIndicator = Color.Black.copy(alpha = 0.08f),
+    navIcon = Color(0xFF111113),
+    divider = Color.Black.copy(alpha = 0.08f),
+    textPrimary = Color(0xFF111113),
+    textSecondary = Color(0xFF63636A),
+    textTertiary = Color(0xFF76767D),
+    accent = Color(0xFF2563EB),
+    accentSolid = Color(0xFF2563EB),
+    onAccentSolid = Color(0xFFFFFFFF),
+    accentSoft = Color(0xFFDBEAFE),
+    accentOnSoft = Color(0xFF1E3A8A),
+    green = Color(0xFF059669),
+    coral = Color(0xFFE11D48),
+    coralSoft = Color(0xFFFFE4E6)
+)
+
+private val DarkScheme = darkColorScheme(
+    primary = Color(0xFF4D8BFF),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF102240),
+    onPrimaryContainer = Color(0xFFD6E4FF),
+    secondary = Color(0xFF949BA3),
+    onSecondary = Color(0xFF111318),
+    background = Color(0xFF000000),
+    onBackground = Color(0xFFF5F5F7),
+    surface = Color(0xFF000000),
+    onSurface = Color(0xFFF5F5F7),
+    surfaceVariant = Color(0xFF171B20),
+    onSurfaceVariant = Color(0xFF949BA3),
+    surfaceContainerLow = Color(0xFF0F1215),
+    surfaceContainer = Color(0xFF0F1215),
+    surfaceContainerHigh = Color(0xFF171B20),
+    outline = Color(0x29FFFFFF),
+    outlineVariant = Color(0x14FFFFFF),
+    error = TrashRed
+)
+
+private val LightScheme = lightColorScheme(
     primary = Color(0xFF2563EB),
     onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFDBEAFE),
     onPrimaryContainer = Color(0xFF1E3A8A),
-    secondary = Color(0xFF475569),
+    secondary = Color(0xFF63636A),
     onSecondary = Color(0xFFFFFFFF),
-    background = Color(0xFFF7F8FA),
-    onBackground = Color(0xFF111318),
+    background = Color(0xFFF5F5F7),
+    onBackground = Color(0xFF111113),
     surface = Color(0xFFFFFFFF),
-    onSurface = Color(0xFF111318),
-    surfaceVariant = Color(0xFFEFF2F7),
-    onSurfaceVariant = Color(0xFF5A6270),
-    outline = Color(0xFFE2E6EE),
-    error = Color(0xFFDC2626),
-    onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFEE2E2),
-    onErrorContainer = Color(0xFF7F1D1D)
+    onSurface = Color(0xFF111113),
+    surfaceVariant = Color(0xFFEFEFF3),
+    onSurfaceVariant = Color(0xFF63636A),
+    surfaceContainerLow = Color(0xFFFFFFFF),
+    surfaceContainer = Color(0xFFF5F5F7),
+    surfaceContainerHigh = Color(0xFFEFEFF3),
+    outline = Color(0x29000000),
+    outlineVariant = Color(0x14000000),
+    error = Color(0xFFE11D48)
 )
 
-val KeepGreen = Color(0xFF10B981)
-val TrashRed = Color(0xFFEF4444)
+val LocalSiftFilesColors = staticCompositionLocalOf { AmoledPalette }
+
+object SiftFilesTheme {
+    val colors: SiftFilesColors
+        @Composable
+        @ReadOnlyComposable
+        get() = LocalSiftFilesColors.current
+}
 
 @Composable
 fun SiftFilesTheme(
-    darkTheme: Boolean = isSystemInDarkTheme(),
-    dynamicColor: Boolean = true,
+    darkAmoled: Boolean = true,
     content: @Composable () -> Unit
 ) {
-    val context = LocalContext.current
-    val colorScheme = remember(darkTheme, dynamicColor, context) {
-        when {
-            dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-                if (darkTheme) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-            }
-            darkTheme -> DarkFallbackScheme
-            else -> LightFallbackScheme
-        }
-    }
+    val palette = if (darkAmoled) AmoledPalette else LightPalette
+    val scheme = if (darkAmoled) DarkScheme else LightScheme
 
-    MaterialTheme(
-        colorScheme = colorScheme,
-        content = content
-    )
+    CompositionLocalProvider(LocalSiftFilesColors provides palette) {
+        MaterialTheme(
+            colorScheme = scheme,
+            content = content
+        )
+    }
 }

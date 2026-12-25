@@ -40,7 +40,8 @@ data class HomeUiState(
     val sortOrder: SortOrder = SortOrder.LARGEST,
     val buckets: List<FileBucket> = emptyList(),
     val activeSourceLabel: String = "Device Storage",
-    val isSafSource: Boolean = false
+    val isSafSource: Boolean = false,
+    val hideReviewed: Boolean = false
 )
 
 data class DeckUiState(
@@ -75,6 +76,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private val trashedIdsFlow = MutableStateFlow<Set<String>>(emptySet())
     private val reviewedMemoryFlow = MutableStateFlow<Set<String>>(emptySet())
     private val lifetimeFreedFlow = MutableStateFlow(0L)
+    private val hideReviewedFlow = MutableStateFlow(false)
+    private val _isDarkAmoled = MutableStateFlow(true)
+    val isDarkAmoledFlow: StateFlow<Boolean> = _isDarkAmoled.asStateFlow()
 
     private val _deckUiState = MutableStateFlow(DeckUiState())
     val deckUiState: StateFlow<DeckUiState> = _deckUiState.asStateFlow()
@@ -101,15 +105,15 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         combine(allFilesFlow, isLoadingFlow, sourceLabelFlow, isSafSourceFlow, lifetimeFreedFlow) { files, loading, src, isSaf, freed ->
             Penta(files, loading, src, isSaf, freed)
         },
-        combine(selectedCategoryFlow, groupModeFlow, sortOrderFlow) { cat, group, sort ->
-            Triple(cat, group, sort)
+        combine(selectedCategoryFlow, groupModeFlow, sortOrderFlow, hideReviewedFlow) { cat, group, sort, hideRev ->
+            Quad(cat, group, sort, hideRev)
         },
         combine(reviewedMemoryFlow, trashedIdsFlow) { reviewed, trashed ->
             reviewed to trashed
         }
     ) { meta, controls, sets ->
         val (files, loading, src, isSaf, freed) = meta
-        val (selectedCat, groupMode, sortOrder) = controls
+        val (selectedCat, groupMode, sortOrder, hideReviewed) = controls
         val (reviewed, trashed) = sets
 
         val counts = HashMap<FileCategory, Int>()
@@ -130,7 +134,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val filtered = if (selectedCat == null) files else files.filter { it.category == selectedCat }
-        val buckets = buildBuckets(filtered, groupMode, reviewed, trashed)
+        val buckets = buildBuckets(filtered, groupMode, reviewed, trashed, hideReviewed)
 
         HomeUiState(
             isLoading = loading,
@@ -146,7 +150,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             sortOrder = sortOrder,
             buckets = buckets,
             activeSourceLabel = src,
-            isSafSource = isSaf
+            isSafSource = isSaf,
+            hideReviewed = hideReviewed
         )
     }.flowOn(Dispatchers.Default)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), HomeUiState())
@@ -156,7 +161,24 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             progressStore.progressFlow.collect { stored: StoredProgress ->
                 reviewedMemoryFlow.value = progressStore.applyPending(stored.reviewedIds)
                 lifetimeFreedFlow.value = stored.totalBytesFreed
+                hideReviewedFlow.value = stored.hideReviewed
+                _isDarkAmoled.value = stored.isDarkAmoled
             }
+        }
+    }
+
+    fun toggleHideReviewed() {
+        val next = !hideReviewedFlow.value
+        hideReviewedFlow.value = next
+        viewModelScope.launch {
+            progressStore.setHideReviewed(next)
+        }
+    }
+
+    fun toggleTheme(dark: Boolean) {
+        _isDarkAmoled.value = dark
+        viewModelScope.launch {
+            progressStore.setDarkAmoled(dark)
         }
     }
 
@@ -272,8 +294,13 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                     mode == GroupMode.MONTH -> filtered.filter { it.yearMonthInt.toString() == bucket.id }
                     else -> filtered
                 }
+                val hideRev = hideReviewedFlow.value
                 val unreviewed = matching.filter { it.id !in reviewed && it.id !in trashed }
-                val pool = if (unreviewed.isNotEmpty()) unreviewed else matching.filter { it.id !in trashed }
+                val pool = when {
+                    unreviewed.isNotEmpty() -> unreviewed
+                    hideRev -> emptyList()
+                    else -> matching.filter { it.id !in trashed }
+                }
                 if (bucket.isRandom) {
                     pool.shuffled().take(25)
                 } else {
@@ -427,13 +454,15 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         files: List<FileItem>,
         mode: GroupMode,
         reviewed: Set<String>,
-        trashed: Set<String>
+        trashed: Set<String>,
+        hideReviewed: Boolean
     ): List<FileBucket> {
         if (files.isEmpty()) return emptyList()
         if (mode == GroupMode.RANDOM) {
             val unreviewedCount = files.count { it.id !in reviewed && it.id !in trashed }
+            if (hideReviewed && unreviewedCount == 0) return emptyList()
             val totalBytes = files.sumOf { it.sizeBytes }
-            val takeN = files.size.coerceAtMost(25)
+            val takeN = (if (hideReviewed) unreviewedCount else files.size).coerceAtMost(25)
             return listOf(
                 FileBucket(
                     id = "random_25",
@@ -478,6 +507,8 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 totalSizeBytes = bytes,
                 numericSortKey = if (mode == GroupMode.MONTH) first.yearMonthInt else 0
             )
+        }.let { buckets ->
+            if (hideReviewed) buckets.filter { it.remainingCount > 0 } else buckets
         }
 
         return if (mode == GroupMode.MONTH) {
@@ -494,5 +525,6 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         SortOrder.NAME -> files.sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.name })
     }
 
+    private data class Quad<A, B, C, D>(val a: A, val b: B, val c: C, val d: D)
     private data class Penta<A, B, C, D, E>(val a: A, val b: B, val c: C, val d: D, val e: E)
 }

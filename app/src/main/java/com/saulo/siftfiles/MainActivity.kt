@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -11,6 +12,7 @@ import android.os.Environment
 import android.provider.Settings
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -42,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -56,6 +59,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.saulo.siftfiles.model.FileItem
 import com.saulo.siftfiles.model.formatByteSize
 import com.saulo.siftfiles.ui.FilesViewModel
+import com.saulo.siftfiles.ui.components.RadialThemeRevealHost
 import com.saulo.siftfiles.ui.components.TrashReviewSheet
 import com.saulo.siftfiles.ui.screens.DeckScreen
 import com.saulo.siftfiles.ui.screens.HomeScreen
@@ -67,15 +71,66 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
+        requestHighestRefreshRate()
 
         setContent {
-            SiftFilesTheme {
-                SiftFilesApp(
-                    viewModel = viewModel,
-                    onShareItem = { shareOrOpenFile(it) },
-                    onRequestAllFilesAccess = { launchAllFilesSettings() }
+            val isDarkAmoled by viewModel.isDarkAmoledFlow.collectAsStateWithLifecycle()
+
+            LaunchedEffect(isDarkAmoled) {
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDarkAmoled) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDarkAmoled) {
+                        SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+                    }
                 )
+            }
+
+            RadialThemeRevealHost(
+                isDark = isDarkAmoled,
+                onFlipTheme = { dark -> viewModel.toggleTheme(dark) }
+            ) { triggerReveal ->
+                SiftFilesTheme(darkAmoled = isDarkAmoled) {
+                    SiftFilesApp(
+                        viewModel = viewModel,
+                        isDarkAmoled = isDarkAmoled,
+                        onToggleTheme = triggerReveal,
+                        onShareItem = { shareOrOpenFile(it) },
+                        onRequestAllFilesAccess = { launchAllFilesSettings() }
+                    )
+                }
+            }
+        }
+    }
+
+    private fun requestHighestRefreshRate() {
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            }
+            val currentMode = activeDisplay?.mode ?: return
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate }
+            if (bestMode != null && bestMode.refreshRate > 60f) {
+                val attrs = window.attributes
+                attrs.preferredDisplayModeId = bestMode.modeId
+                window.attributes = attrs
             }
         }
     }
@@ -131,6 +186,8 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun SiftFilesApp(
     viewModel: FilesViewModel,
+    isDarkAmoled: Boolean,
+    onToggleTheme: (Offset) -> Unit,
     onShareItem: (FileItem) -> Unit,
     onRequestAllFilesAccess: () -> Unit
 ) {
@@ -229,12 +286,14 @@ private fun SiftFilesApp(
         val homeState by viewModel.homeUiState.collectAsStateWithLifecycle()
         HomeScreen(
             state = homeState,
+            isDarkAmoled = isDarkAmoled,
             hasStoragePermission = hasStoragePermission,
-            onQuickClean = { viewModel.openQuickClean() },
+            onToggleTheme = onToggleTheme,
             onOpenBucket = { viewModel.openBucket(it) },
             onSelectCategory = { viewModel.selectCategory(it) },
             onSelectGroupMode = { viewModel.selectGroupMode(it) },
             onSelectSortOrder = { viewModel.selectSortOrder(it) },
+            onToggleHideReviewed = { viewModel.toggleHideReviewed() },
             onOpenTrash = { showTrashSheet = true },
             onPickFolder = { folderPickerLauncher.launch(null) },
             onSwitchToDeviceStorage = { viewModel.refreshDeviceFiles() },

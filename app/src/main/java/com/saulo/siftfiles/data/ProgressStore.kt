@@ -3,6 +3,7 @@ package com.saulo.siftfiles.data
 import android.content.Context
 import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
 import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -25,7 +26,9 @@ private val Context.siftFilesDataStore by preferencesDataStore(
 data class StoredProgress(
     val reviewedIds: Set<String> = emptySet(),
     val totalBytesFreed: Long = 0L,
-    val totalFilesDeleted: Long = 0L
+    val totalFilesDeleted: Long = 0L,
+    val hideReviewed: Boolean = false,
+    val isDarkAmoled: Boolean = true
 )
 
 class ProgressStore(context: Context) {
@@ -42,6 +45,8 @@ class ProgressStore(context: Context) {
         private val KEY_REVIEWED = stringSetPreferencesKey("reviewed_ids")
         private val KEY_BYTES_FREED = longPreferencesKey("total_bytes_freed")
         private val KEY_FILES_DELETED = longPreferencesKey("total_files_deleted")
+        private val KEY_HIDE_REVIEWED = booleanPreferencesKey("hide_reviewed")
+        private val KEY_DARK_AMOLED = booleanPreferencesKey("dark_amoled")
         private const val MAX_STORED_REVIEWED = 5_000
     }
 
@@ -49,7 +54,9 @@ class ProgressStore(context: Context) {
         StoredProgress(
             reviewedIds = prefs[KEY_REVIEWED] ?: emptySet(),
             totalBytesFreed = prefs[KEY_BYTES_FREED] ?: 0L,
-            totalFilesDeleted = prefs[KEY_FILES_DELETED] ?: 0L
+            totalFilesDeleted = prefs[KEY_FILES_DELETED] ?: 0L,
+            hideReviewed = prefs[KEY_HIDE_REVIEWED] ?: false,
+            isDarkAmoled = prefs[KEY_DARK_AMOLED] ?: true
         )
     }
 
@@ -135,6 +142,18 @@ class ProgressStore(context: Context) {
                 prefs[KEY_BYTES_FREED] = (prefs[KEY_BYTES_FREED] ?: 0L) + freedBytes
                 prefs[KEY_FILES_DELETED] = (prefs[KEY_FILES_DELETED] ?: 0L) + deletedIds.size
             }
+        }
+    }
+
+    suspend fun setHideReviewed(hide: Boolean) {
+        appContext.siftFilesDataStore.edit { prefs ->
+            prefs[KEY_HIDE_REVIEWED] = hide
+        }
+    }
+
+    suspend fun setDarkAmoled(enabled: Boolean) {
+        appContext.siftFilesDataStore.edit { prefs ->
+            prefs[KEY_DARK_AMOLED] = enabled
         }
     }
 

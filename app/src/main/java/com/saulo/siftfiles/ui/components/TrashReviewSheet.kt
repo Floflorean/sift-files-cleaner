@@ -17,7 +17,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.ModalBottomSheetProperties
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -34,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.saulo.siftfiles.model.FileItem
 import com.saulo.siftfiles.model.formatByteSize
+import com.saulo.siftfiles.ui.theme.SiftFilesTheme
 import com.saulo.siftfiles.ui.theme.TrashRed
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -56,9 +56,13 @@ fun TrashReviewSheet(
         confirmValueChange = { target -> !(currentSubmitting && target == SheetValue.Hidden) }
     )
 
+    val colors = SiftFilesTheme.colors
     ModalBottomSheet(
         onDismissRequest = { if (!isSubmitting) onDismiss() },
         sheetState = sheetState,
+        containerColor = if (colors.isDark) colors.surfaceCard else colors.surface,
+        contentColor = colors.textPrimary,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         properties = ModalBottomSheetProperties(shouldDismissOnBackPress = !isSubmitting)
     ) {
         Column(
@@ -108,7 +112,7 @@ fun TrashReviewSheet(
                 ) {
                     items(stagedFiles, key = { it.id }, contentType = { "trash_row" }) { file ->
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            color = colors.surfaceHigh,
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -122,6 +126,7 @@ fun TrashReviewSheet(
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
                                         text = file.name,
+                                        color = colors.textPrimary,
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold,
                                         maxLines = 1,
@@ -130,16 +135,16 @@ fun TrashReviewSheet(
                                     Text(
                                         text = "${file.extension.uppercase()} · ${file.formattedSize} · ${file.folderName}",
                                         style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = colors.textSecondary,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                OutlinedButton(
+                                TextButton(
                                     onClick = { onRestore(file.id) },
                                     enabled = !isSubmitting
                                 ) {
-                                    Text("Restore", maxLines = 1)
+                                    Text("Restore", color = colors.accent, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 }
                             }
                         }

@@ -31,6 +31,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -49,6 +50,8 @@ import com.saulo.siftfiles.ui.DeckUiState
 import com.saulo.siftfiles.ui.components.FilePreviewContent
 import com.saulo.siftfiles.ui.components.SwipeDeck
 import com.saulo.siftfiles.ui.theme.KeepGreen
+import com.saulo.siftfiles.ui.theme.SiftFilesTheme
+import com.saulo.siftfiles.ui.theme.TabularStyle
 import com.saulo.siftfiles.ui.theme.TrashRed
 import kotlinx.coroutines.delay
 
@@ -100,9 +103,17 @@ fun DeckScreen(
         )
     }
 
+    val colors = SiftFilesTheme.colors
     Scaffold(
+        containerColor = colors.bg,
         topBar = {
             TopAppBar(
+                colors = TopAppBarDefaults.topAppBarColors(
+                    containerColor = colors.bg,
+                    titleContentColor = colors.textPrimary,
+                    navigationIconContentColor = colors.textPrimary,
+                    actionIconContentColor = colors.textSecondary
+                ),
                 navigationIcon = {
                     IconButton(onClick = onBack) {
                         Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
@@ -123,8 +134,8 @@ fun DeckScreen(
                         }
                         Text(
                             text = counter,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            style = MaterialTheme.typography.labelSmall.merge(TabularStyle),
+                            color = colors.textSecondary
                         )
                     }
                 },
@@ -136,11 +147,11 @@ fun DeckScreen(
                         Icon(
                             Icons.Rounded.DeleteOutline,
                             contentDescription = "Trash tray",
-                            tint = if (stagedTrashCount > 0) TrashRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (stagedTrashCount > 0) colors.coral else colors.textSecondary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(4.dp))
-                        Text("$stagedTrashCount", maxLines = 1)
+                        Text("$stagedTrashCount", maxLines = 1, style = TabularStyle)
                     }
                 }
             )
