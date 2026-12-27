@@ -1,17 +1,19 @@
+<p align="center">
+  <a href="https://github.com/Floflorean/sift-files-cleaner/releases/download/latest/SiftFiles.apk">
+    <picture>
+      <source media="(prefers-color-scheme: dark)" srcset="screenshots/header-dark.svg" />
+      <source media="(prefers-color-scheme: light)" srcset="screenshots/header-light.svg" />
+      <img src="screenshots/header-light.svg" alt="Sift Files — Offline swipe cleaner for your Android documents, audio &amp; downloads. Download APK" width="100%" />
+    </picture>
+  </a>
+</p>
+
 <div align="center">
-
-# Sift Files
-
-**A fast, offline swipe cleaner for your Android documents, audio, and downloads.**
-
-[![Download APK](https://img.shields.io/badge/Download-SiftFiles.apk-2563EB?style=for-the-badge&logo=android&logoColor=white)](https://github.com/Floflorean/sift-files-cleaner/releases/download/latest/SiftFiles.apk)
 
 [![Android](https://img.shields.io/badge/Android-10%2B-3DDC84?style=flat-square&logo=android&logoColor=white)](https://github.com/Floflorean/sift-files-cleaner/releases/latest)
 [![Kotlin](https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white)](https://developer.android.com/compose)
 [![Offline](https://img.shields.io/badge/Network-No%20Internet%20Permission-0F1215?style=flat-square)](#privacy--permissions)
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-2563EB?style=flat-square)](LICENSE)
-
-*Or browse [all releases](https://github.com/Floflorean/sift-files-cleaner/releases) · Looking to clean photos & videos? Check out [Sift](https://github.com/Floflorean/sift-gallery-cleaner).*
 
 <br />
 
