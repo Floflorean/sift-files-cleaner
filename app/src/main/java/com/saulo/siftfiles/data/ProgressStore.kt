@@ -39,6 +39,8 @@ class ProgressStore(context: Context) {
 
     private val pendingAdd = LinkedHashSet<String>()
     private val pendingRemove = LinkedHashSet<String>()
+    private val inFlightAdd = LinkedHashSet<String>()
+    private val inFlightRemove = LinkedHashSet<String>()
     private var generation: Long = 0L
 
     companion object {
@@ -61,8 +63,12 @@ class ProgressStore(context: Context) {
     }
 
     fun applyPending(base: Set<String>): Set<String> = synchronized(pendingLock) {
-        if (pendingAdd.isEmpty() && pendingRemove.isEmpty()) return base
+        if (inFlightAdd.isEmpty() && inFlightRemove.isEmpty() && pendingAdd.isEmpty() && pendingRemove.isEmpty()) {
+            return base
+        }
         base.toMutableSet().apply {
+            removeAll(inFlightRemove)
+            addAll(inFlightAdd)
             removeAll(pendingRemove)
             addAll(pendingAdd)
         }
@@ -92,14 +98,16 @@ class ProgressStore(context: Context) {
         diskMutex.withLock {
             val toAdd: Set<String>
             val toRemove: Set<String>
-            val gen: Long
             synchronized(pendingLock) {
                 if (pendingAdd.isEmpty() && pendingRemove.isEmpty()) return@withLock
                 toAdd = pendingAdd.toSet()
                 toRemove = pendingRemove.toSet()
-                gen = generation
                 pendingAdd.clear()
                 pendingRemove.clear()
+                inFlightRemove.removeAll(toAdd)
+                inFlightAdd.removeAll(toRemove)
+                inFlightAdd.addAll(toAdd)
+                inFlightRemove.addAll(toRemove)
             }
 
             try {
@@ -109,11 +117,20 @@ class ProgressStore(context: Context) {
                     current.addAll(toAdd)
                     prefs[KEY_REVIEWED] = capSet(current)
                 }
+                synchronized(pendingLock) {
+                    inFlightAdd.removeAll(toAdd)
+                    inFlightRemove.removeAll(toRemove)
+                }
             } catch (_: Exception) {
                 synchronized(pendingLock) {
-                    if (generation == gen) {
-                        pendingAdd.addAll(toAdd)
-                        pendingRemove.addAll(toRemove)
+                    inFlightAdd.removeAll(toAdd)
+                    inFlightRemove.removeAll(toRemove)
+                    // Restore only entries not superseded by newer pending mutations
+                    for (id in toAdd) {
+                        if (id !in pendingRemove) pendingAdd.add(id)
+                    }
+                    for (id in toRemove) {
+                        if (id !in pendingAdd) pendingRemove.add(id)
                     }
                 }
             }
@@ -127,20 +144,41 @@ class ProgressStore(context: Context) {
             synchronized(pendingLock) {
                 pendingAdd.removeAll(deletedIds)
                 pendingRemove.removeAll(deletedIds)
+                inFlightAdd.removeAll(deletedIds)
+                inFlightRemove.removeAll(deletedIds)
                 toAdd = pendingAdd.toSet()
                 toRemove = pendingRemove.toSet()
                 pendingAdd.clear()
                 pendingRemove.clear()
+                inFlightAdd.addAll(toAdd)
+                inFlightRemove.addAll(toRemove)
                 generation++
             }
-            appContext.siftFilesDataStore.edit { prefs ->
-                val current = (prefs[KEY_REVIEWED] ?: emptySet()).toMutableSet()
-                current.removeAll(toRemove)
-                current.addAll(toAdd)
-                current.removeAll(deletedIds)
-                prefs[KEY_REVIEWED] = capSet(current)
-                prefs[KEY_BYTES_FREED] = (prefs[KEY_BYTES_FREED] ?: 0L) + freedBytes
-                prefs[KEY_FILES_DELETED] = (prefs[KEY_FILES_DELETED] ?: 0L) + deletedIds.size
+            try {
+                appContext.siftFilesDataStore.edit { prefs ->
+                    val current = (prefs[KEY_REVIEWED] ?: emptySet()).toMutableSet()
+                    current.removeAll(toRemove)
+                    current.addAll(toAdd)
+                    current.removeAll(deletedIds)
+                    prefs[KEY_REVIEWED] = capSet(current)
+                    prefs[KEY_BYTES_FREED] = (prefs[KEY_BYTES_FREED] ?: 0L) + freedBytes
+                    prefs[KEY_FILES_DELETED] = (prefs[KEY_FILES_DELETED] ?: 0L) + deletedIds.size
+                }
+                synchronized(pendingLock) {
+                    inFlightAdd.removeAll(toAdd)
+                    inFlightRemove.removeAll(toRemove)
+                }
+            } catch (_: Exception) {
+                synchronized(pendingLock) {
+                    inFlightAdd.removeAll(toAdd)
+                    inFlightRemove.removeAll(toRemove)
+                    for (id in toAdd) {
+                        if (id !in pendingRemove) pendingAdd.add(id)
+                    }
+                    for (id in toRemove) {
+                        if (id !in pendingAdd) pendingRemove.add(id)
+                    }
+                }
             }
         }
     }
@@ -162,6 +200,8 @@ class ProgressStore(context: Context) {
             synchronized(pendingLock) {
                 pendingAdd.clear()
                 pendingRemove.clear()
+                inFlightAdd.clear()
+                inFlightRemove.clear()
                 generation++
             }
             appContext.siftFilesDataStore.edit { prefs ->

@@ -406,7 +406,7 @@ fun HomeScreen(
             ) {
                 items(categories, key = { it?.name ?: "ALL" }, contentType = { "filter_chip" }) { cat ->
                     val count = if (cat == null) state.totalFiles else (state.categoryCounts[cat] ?: 0)
-                    if (cat == null || count > 0) {
+                    if (cat == null || count > 0 || cat == state.selectedCategory) {
                         val isSelected = state.selectedCategory == cat
                         val interaction = remember { MutableInteractionSource() }
                         Box(

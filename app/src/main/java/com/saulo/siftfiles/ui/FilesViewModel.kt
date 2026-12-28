@@ -1,6 +1,7 @@
 package com.saulo.siftfiles.ui
 
 import android.app.Application
+import android.content.IntentSender
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -94,6 +95,17 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     private var lastSafTreeUri: Uri? = null
     private var hasLoadedOnce: Boolean = false
     private var deckSessionCounter: Long = 0L
+    private var pendingHideReviewedOverride: Boolean? = null
+    private var pendingHideReviewedGen: Long = 0L
+    private var pendingDarkAmoledOverride: Boolean? = null
+    private var pendingDarkAmoledGen: Long = 0L
+    private var pendingRecoverableItems: List<FileItem> = emptyList()
+    private var pendingDeleteCallback: ((deletedCount: Int, freedBytes: Long) -> Unit)? = null
+    private var pendingAccumulatedDeletedIds: MutableSet<String> = LinkedHashSet()
+    private var pendingAccumulatedFreedBytes: Long = 0L
+
+    private val _recoverableIntentSender = MutableStateFlow<IntentSender?>(null)
+    val recoverableIntentSender: StateFlow<IntentSender?> = _recoverableIntentSender.asStateFlow()
 
     val hasActiveSafSource: Boolean get() = lastSafTreeUri != null
     val isSafSource: StateFlow<Boolean> = isSafSourceFlow.asStateFlow()
@@ -167,24 +179,48 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
             progressStore.progressFlow.collect { stored: StoredProgress ->
                 reviewedMemoryFlow.value = progressStore.applyPending(stored.reviewedIds)
                 lifetimeFreedFlow.value = stored.totalBytesFreed
-                hideReviewedFlow.value = stored.hideReviewed
-                _isDarkAmoled.value = stored.isDarkAmoled
+                val hideOverride = pendingHideReviewedOverride
+                if (hideOverride == null || stored.hideReviewed == hideOverride) {
+                    pendingHideReviewedOverride = null
+                    hideReviewedFlow.value = stored.hideReviewed
+                }
+                val darkOverride = pendingDarkAmoledOverride
+                if (darkOverride == null || stored.isDarkAmoled == darkOverride) {
+                    pendingDarkAmoledOverride = null
+                    _isDarkAmoled.value = stored.isDarkAmoled
+                }
             }
         }
     }
 
     fun toggleHideReviewed() {
         val next = !hideReviewedFlow.value
+        val gen = ++pendingHideReviewedGen
+        pendingHideReviewedOverride = next
         hideReviewedFlow.value = next
         viewModelScope.launch {
-            progressStore.setHideReviewed(next)
+            try {
+                progressStore.setHideReviewed(next)
+            } finally {
+                if (pendingHideReviewedGen == gen) {
+                    pendingHideReviewedOverride = null
+                }
+            }
         }
     }
 
     fun toggleTheme(dark: Boolean) {
+        val gen = ++pendingDarkAmoledGen
+        pendingDarkAmoledOverride = dark
         _isDarkAmoled.value = dark
         viewModelScope.launch {
-            progressStore.setDarkAmoled(dark)
+            try {
+                progressStore.setDarkAmoled(dark)
+            } finally {
+                if (pendingDarkAmoledGen == gen) {
+                    pendingDarkAmoledOverride = null
+                }
+            }
         }
     }
 
@@ -202,10 +238,16 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun refreshDeviceFiles() {
+        val switchingSource = lastSafTreeUri != null
         hasLoadedOnce = true
         lastSafTreeUri = null
         isSafSourceFlow.value = false
         sourceLabelFlow.value = "Device Storage"
+        if (switchingSource) {
+            selectedCategoryFlow.value = null
+            trashedIdsFlow.value = emptySet()
+            closeDeck()
+        }
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             isLoadingFlow.value = true
@@ -227,6 +269,9 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         lastSafTreeUri = treeUri
         isSafSourceFlow.value = true
         sourceLabelFlow.value = label
+        selectedCategoryFlow.value = null
+        trashedIdsFlow.value = emptySet()
+        closeDeck()
         refreshJob?.cancel()
         refreshJob = viewModelScope.launch {
             isLoadingFlow.value = true
@@ -256,17 +301,17 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openQuickClean() {
         deckBuildJob?.cancel()
+        val files = allFilesFlow.value
+        val cat = selectedCategoryFlow.value
+        val reviewed = reviewedMemoryFlow.value
+        val trashed = trashedIdsFlow.value
+        val sort = sortOrderFlow.value
         deckBuildJob = viewModelScope.launch {
             val queue = withContext(Dispatchers.Default) {
-                val cat = selectedCategoryFlow.value
-                val reviewed = reviewedMemoryFlow.value
-                val trashed = trashedIdsFlow.value
-                val base = allFilesFlow.value.let { list ->
-                    if (cat == null) list else list.filter { it.category == cat }
-                }
+                val base = if (cat == null) files else files.filter { it.category == cat }
                 val unreviewed = base.filter { it.id !in reviewed && it.id !in trashed }
                 val pool = if (unreviewed.isNotEmpty()) unreviewed else base.filter { it.id !in trashed }
-                sortFiles(pool, sortOrderFlow.value)
+                sortFiles(pool, sort)
             }
             if (queue.isEmpty()) return@launch
             historyStack.clear()
@@ -284,22 +329,22 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openBucket(bucket: FileBucket) {
         deckBuildJob?.cancel()
+        val files = allFilesFlow.value
+        val cat = selectedCategoryFlow.value
+        val mode = groupModeFlow.value
+        val reviewed = reviewedMemoryFlow.value
+        val trashed = trashedIdsFlow.value
+        val hideRev = hideReviewedFlow.value
+        val sort = sortOrderFlow.value
         deckBuildJob = viewModelScope.launch {
             val queue = withContext(Dispatchers.Default) {
-                val cat = selectedCategoryFlow.value
-                val mode = groupModeFlow.value
-                val reviewed = reviewedMemoryFlow.value
-                val trashed = trashedIdsFlow.value
-                val filtered = allFilesFlow.value.let { list ->
-                    if (cat == null) list else list.filter { it.category == cat }
-                }
+                val filtered = if (cat == null) files else files.filter { it.category == cat }
                 val matching = when {
                     bucket.isRandom -> filtered
                     mode == GroupMode.FOLDER -> filtered.filter { it.folderName == bucket.id }
                     mode == GroupMode.MONTH -> filtered.filter { it.yearMonthInt.toString() == bucket.id }
                     else -> filtered
                 }
-                val hideRev = hideReviewedFlow.value
                 val unreviewed = matching.filter { it.id !in reviewed && it.id !in trashed }
                 val pool = when {
                     unreviewed.isNotEmpty() -> unreviewed
@@ -309,7 +354,7 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
                 if (bucket.isRandom) {
                     pool.shuffled().take(25)
                 } else {
-                    sortFiles(pool, sortOrderFlow.value)
+                    sortFiles(pool, sort)
                 }
             }
             if (queue.isEmpty()) return@launch
@@ -396,45 +441,101 @@ class FilesViewModel(application: Application) : AndroidViewModel(application) {
         if (_isDeleting.value) return
         val staged = stagedTrashFlow.value
         if (staged.isEmpty()) return
+        pendingDeleteCallback = onComplete
+        pendingAccumulatedDeletedIds = LinkedHashSet()
+        pendingAccumulatedFreedBytes = 0L
+        runDeleteBatch(staged)
+    }
 
+    fun onRecoverableConsentResult(granted: Boolean) {
+        _recoverableIntentSender.value = null
+        val pending = pendingRecoverableItems
+        pendingRecoverableItems = emptyList()
+        if (pending.isEmpty()) {
+            finishPendingDeleteBatch()
+            return
+        }
+        val toRetry = if (granted) pending else pending.drop(1)
+        if (toRetry.isEmpty()) {
+            finishPendingDeleteBatch()
+            return
+        }
+        runDeleteBatch(toRetry)
+    }
+
+    private fun runDeleteBatch(items: List<FileItem>) {
         viewModelScope.launch {
             _isDeleting.value = true
+            var awaitingConsent = false
             try {
-                val deletedIds = repository.deleteFiles(staged)
-                val freedBytes = staged.filter { it.id in deletedIds }.sumOf { it.sizeBytes }
+                val res = repository.deleteFiles(items)
+                if (res.deletedIds.isNotEmpty()) {
+                    val freed = items.filter { it.id in res.deletedIds }.sumOf { it.sizeBytes }
+                    pendingAccumulatedDeletedIds.addAll(res.deletedIds)
+                    pendingAccumulatedFreedBytes += freed
+                    applyDeletedIdsToState(res.deletedIds)
+                }
+                val sender = res.recoverableIntentSender
+                val recItem = res.recoverableItem
+                if (sender != null && recItem != null) {
+                    pendingRecoverableItems = listOf(recItem) + res.remainingItems
+                    _recoverableIntentSender.value = sender
+                    awaitingConsent = true
+                }
+            } finally {
+                if (!awaitingConsent) {
+                    finishPendingDeleteBatch()
+                }
+            }
+        }
+    }
+
+    private suspend fun applyDeletedIdsToState(deletedIds: Set<String>) {
+        allFilesFlow.update { list -> list.filterNot { it.id in deletedIds } }
+        trashedIdsFlow.update { it - deletedIds }
+        reviewedMemoryFlow.update { it - deletedIds }
+
+        val currentQueue = _deckUiState.value.queue
+        val deletedIndices = currentQueue.mapIndexedNotNull { idx, item ->
+            if (item.id in deletedIds) idx else null
+        }
+        val adjusted = ArrayDeque<SwipeRecord>()
+        for (rec in historyStack) {
+            if (rec.item.id in deletedIds) continue
+            val shift = deletedIndices.count { it < rec.prevCursor }
+            adjusted.addLast(rec.copy(prevCursor = (rec.prevCursor - shift).coerceAtLeast(0)))
+        }
+        historyStack.clear()
+        historyStack.addAll(adjusted)
+
+        _deckUiState.update { st ->
+            val removedBefore = st.queue.take(st.cursor).count { it.id in deletedIds }
+            val newQueue = st.queue.filterNot { it.id in deletedIds }
+            st.copy(
+                queue = newQueue,
+                cursor = (st.cursor - removedBefore).coerceIn(0, newQueue.size),
+                canUndo = historyStack.isNotEmpty()
+            )
+        }
+    }
+
+    private fun finishPendingDeleteBatch() {
+        val deletedIds = pendingAccumulatedDeletedIds.toSet()
+        val freedBytes = pendingAccumulatedFreedBytes
+        val cb = pendingDeleteCallback
+        pendingAccumulatedDeletedIds.clear()
+        pendingAccumulatedFreedBytes = 0L
+        pendingDeleteCallback = null
+        pendingRecoverableItems = emptyList()
+
+        viewModelScope.launch {
+            try {
                 if (deletedIds.isNotEmpty()) {
-                    allFilesFlow.update { list -> list.filterNot { it.id in deletedIds } }
-                    trashedIdsFlow.update { it - deletedIds }
-                    reviewedMemoryFlow.update { it - deletedIds }
-
-                    // Correctly shift cursor and surviving historyStack indices when deleted items precede cursor
-                    val currentQueue = _deckUiState.value.queue
-                    val deletedIndices = currentQueue.mapIndexedNotNull { idx, item ->
-                        if (item.id in deletedIds) idx else null
-                    }
-                    val adjusted = ArrayDeque<SwipeRecord>()
-                    for (rec in historyStack) {
-                        if (rec.item.id in deletedIds) continue
-                        val shift = deletedIndices.count { it < rec.prevCursor }
-                        adjusted.addLast(rec.copy(prevCursor = (rec.prevCursor - shift).coerceAtLeast(0)))
-                    }
-                    historyStack.clear()
-                    historyStack.addAll(adjusted)
-
-                    _deckUiState.update { st ->
-                        val removedBefore = st.queue.take(st.cursor).count { it.id in deletedIds }
-                        val newQueue = st.queue.filterNot { it.id in deletedIds }
-                        st.copy(
-                            queue = newQueue,
-                            cursor = (st.cursor - removedBefore).coerceIn(0, newQueue.size),
-                            canUndo = historyStack.isNotEmpty()
-                        )
-                    }
                     progressStore.recordDeletion(deletedIds, freedBytes)
                 }
-                onComplete(deletedIds.size, freedBytes)
             } finally {
                 _isDeleting.value = false
+                cb?.invoke(deletedIds.size, freedBytes)
             }
         }
     }

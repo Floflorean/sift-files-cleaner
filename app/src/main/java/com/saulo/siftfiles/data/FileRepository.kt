@@ -1,7 +1,9 @@
 package com.saulo.siftfiles.data
 
+import android.app.RecoverableSecurityException
 import android.content.ContentUris
 import android.content.Context
+import android.content.IntentSender
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
@@ -18,7 +20,15 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
 import java.util.Locale
+
+data class DeleteBatchResult(
+    val deletedIds: Set<String>,
+    val recoverableIntentSender: IntentSender? = null,
+    val recoverableItem: FileItem? = null,
+    val remainingItems: List<FileItem> = emptyList()
+)
 
 class FileRepository(private val context: Context) {
     private val appContext = context.applicationContext
@@ -90,7 +100,7 @@ class FileRepository(private val context: Context) {
                         }
                         // Keep camera rolls & gallery folders in Sift; only include loose images (e.g. Downloads/Documents)
                         if (ext in IMAGE_EXTS && isGalleryPath(relPath, absPath)) continue
-                        val normPath = absPath.trimEnd('/')
+                        val normPath = runCatching { File(absPath).canonicalPath }.getOrDefault(absPath).trimEnd('/')
                         if (!seenPaths.add(normPath)) continue
                     } else if (ext in IMAGE_EXTS && isGalleryPath(relPath, "")) {
                         continue
@@ -170,7 +180,7 @@ class FileRepository(private val context: Context) {
     ) {
         if (depth > 4 || out.size >= MAX_SCAN_FILES) return
         currentCoroutineContext().ensureActive()
-        val dirKey = dir.absolutePath.trimEnd('/')
+        val dirKey = runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath).trimEnd('/')
         if (!visitedDirs.add(dirKey)) return
 
         val children = dir.listFiles() ?: return
@@ -180,15 +190,18 @@ class FileRepository(private val context: Context) {
             currentCoroutineContext().ensureActive()
             val name = child.name
             if (name.startsWith(".")) continue
+            if (runCatching { Files.isSymbolicLink(child.toPath()) }.getOrDefault(false)) continue
             if (child.isDirectory) {
                 walkDirectFolder(child, out, seenPaths, visitedDirs, monthCache, depth + 1)
             } else if (child.isFile) {
                 val absPath = child.absolutePath.trimEnd('/')
-                if (!seenPaths.add(absPath)) continue
+                val canonPath = runCatching { child.canonicalPath }.getOrDefault(absPath).trimEnd('/')
                 val dotIdx = name.lastIndexOf('.')
                 if (dotIdx <= 0 || dotIdx >= name.lastIndex) continue
                 val ext = name.substring(dotIdx + 1).lowercase(Locale.ROOT)
                 if (ext !in SUPPORTED_EXTS) continue
+                if (ext in IMAGE_EXTS && isGalleryPath("", canonPath)) continue
+                if (!seenPaths.add(canonPath)) continue
                 val size = child.length()
                 if (size <= 0L) continue
                 val modMs = child.lastModified()
@@ -306,11 +319,11 @@ class FileRepository(private val context: Context) {
         }
     }
 
-    suspend fun deleteFiles(items: List<FileItem>): Set<String> = withContext(Dispatchers.IO) {
+    suspend fun deleteFiles(items: List<FileItem>): DeleteBatchResult = withContext(Dispatchers.IO) {
         val deletedIds = HashSet<String>()
         val pathsToScan = ArrayList<String>()
 
-        for (item in items) {
+        for ((idx, item) in items.withIndex()) {
             var ok = false
             if (item.id.startsWith("saf_")) {
                 ok = try {
@@ -325,6 +338,20 @@ class FileRepository(private val context: Context) {
             if (!ok && item.uri.scheme == "content") {
                 try {
                     if (appContext.contentResolver.delete(item.uri, null, null) > 0) ok = true
+                } catch (e: RecoverableSecurityException) {
+                    if (Build.VERSION.SDK_INT == Build.VERSION_CODES.Q) {
+                        if (pathsToScan.isNotEmpty()) {
+                            try {
+                                MediaScannerConnection.scanFile(appContext, pathsToScan.toTypedArray(), null, null)
+                            } catch (_: Exception) {}
+                        }
+                        return@withContext DeleteBatchResult(
+                            deletedIds = deletedIds,
+                            recoverableIntentSender = e.userAction.actionIntent.intentSender,
+                            recoverableItem = item,
+                            remainingItems = items.subList(idx + 1, items.size).toList()
+                        )
+                    }
                 } catch (_: Exception) {}
             }
 
@@ -347,7 +374,7 @@ class FileRepository(private val context: Context) {
             } catch (_: Exception) {}
         }
 
-        deletedIds
+        DeleteBatchResult(deletedIds = deletedIds)
     }
 
     private fun guessMime(ext: String): String = when (ext) {
@@ -355,12 +382,17 @@ class FileRepository(private val context: Context) {
         "xlsx" -> "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
         "xls" -> "application/vnd.ms-excel"
         "csv" -> "text/csv"
+        "tsv" -> "text/tab-separated-values"
         "docx" -> "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
         "doc" -> "application/msword"
+        "rtf" -> "application/rtf"
         "mp3" -> "audio/mpeg"
         "wav" -> "audio/wav"
         "m4a" -> "audio/mp4"
         "ogg" -> "audio/ogg"
+        "flac" -> "audio/flac"
+        "aac" -> "audio/aac"
+        "opus" -> "audio/opus"
         "png" -> "image/png"
         "jpg", "jpeg" -> "image/jpeg"
         "webp" -> "image/webp"

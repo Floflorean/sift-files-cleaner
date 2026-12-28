@@ -27,6 +27,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
@@ -38,7 +39,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
@@ -95,19 +95,25 @@ fun SwipeDeck(
         var committedId by remember(topItem?.id) { mutableStateOf<String?>(null) }
         var snapJob by remember(topItem?.id) { mutableStateOf<Job?>(null) }
 
-        fun triggerExit(item: FileItem, isKeep: Boolean, fromX: Float) {
-            if (committedId == item.id) return
+        fun triggerExit(item: FileItem, isKeep: Boolean, fromX: Float): Boolean {
+            if (committedId == item.id) return false
             val accepted = if (isKeep) onSwipeKeep(item) else onSwipeTrash(item)
-            if (!accepted) return
+            if (!accepted) return false
             committedId = item.id
+            exitingCards.removeAll { it.item.id == item.id }
             if (exitingCards.size >= 4) exitingCards.removeAt(0)
             exitTokenSeq++
             exitingCards.add(ExitingCard(token = exitTokenSeq, item = item, isKeep = isKeep, startX = fromX))
+            return true
         }
 
         LaunchedEffect(programmaticSwipe, topItem?.id) {
             val req = programmaticSwipe ?: return@LaunchedEffect
-            val cur = topItem ?: return@LaunchedEffect
+            val cur = topItem
+            if (cur == null) {
+                onProgrammaticConsumed()
+                return@LaunchedEffect
+            }
             if (req.first == cur.id) {
                 onProgrammaticConsumed()
                 triggerExit(cur, req.second, dragX)
@@ -118,11 +124,11 @@ fun SwipeDeck(
 
         if (nextItem != null) {
             key(nextItem.id) {
-                val ratio = (abs(dragX) / thresholdPx).coerceIn(0f, 1f)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer {
+                            val ratio = (abs(dragX) / thresholdPx).coerceIn(0f, 1f)
                             val s = 0.95f + ratio * 0.05f
                             scaleX = s
                             scaleY = s
@@ -134,42 +140,49 @@ fun SwipeDeck(
                         item = nextItem,
                         isActive = false,
                         isAudioPaused = true,
-                        dragRatio = 0f,
+                        dragRatioProvider = { 0f },
                         onInspect = {}
                     )
                 }
             }
         }
 
-        if (topItem != null) {
-            key(topItem.id) {
-                val velocityTracker = remember(topItem.id) { VelocityTracker() }
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            translationX = dragX
-                            rotationZ = (dragX / widthPx) * 12f
-                        }
-                        .pointerInput(topItem.id) {
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    snapJob?.cancel()
-                                    velocityTracker.resetTracking()
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    if (!change.isConsumed) {
-                                        change.consume()
-                                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                        dragX += dragAmount
-                                    }
-                                },
-                                onDragEnd = {
-                                    val vx = velocityTracker.calculateVelocity().x.coerceIn(-4000f, 4000f)
-                                    when {
-                                        dragX > thresholdPx || vx > 900f -> triggerExit(topItem, true, dragX)
-                                        dragX < -thresholdPx || vx < -900f -> triggerExit(topItem, false, dragX)
-                                        else -> {
+        // Single shared key(item.id) layer for both top card and exiting cards so swiping doesn't remount previews
+        val activeLayers = buildList {
+            if (topItem != null) add(topItem to null)
+            for (ex in exitingCards) {
+                if (ex.item.id != topItem?.id) add(ex.item to ex)
+            }
+        }
+
+        activeLayers.forEach { (item, exiting) ->
+            key(item.id) {
+                if (exiting == null) {
+                    val velocityTracker = remember(item.id) { VelocityTracker() }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(item.id) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        snapJob?.cancel()
+                                        velocityTracker.resetTracking()
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        if (!change.isConsumed) {
+                                            change.consume()
+                                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                            dragX += dragAmount
+                                        }
+                                    },
+                                    onDragEnd = {
+                                        val vx = velocityTracker.calculateVelocity().x.coerceIn(-4000f, 4000f)
+                                        val exited = when {
+                                            dragX > thresholdPx || vx > 900f -> triggerExit(item, true, dragX)
+                                            dragX < -thresholdPx || vx < -900f -> triggerExit(item, false, dragX)
+                                            else -> false
+                                        }
+                                        if (!exited) {
                                             val start = dragX
                                             snapJob?.cancel()
                                             snapJob = scope.launch {
@@ -179,61 +192,61 @@ fun SwipeDeck(
                                                 }
                                             }
                                         }
-                                    }
-                                },
-                                onDragCancel = {
-                                    val start = dragX
-                                    snapJob?.cancel()
-                                    snapJob = scope.launch {
-                                        val anim = Animatable(start)
-                                        anim.animateTo(0f, SnapBackSpring) {
-                                            dragX = value
+                                    },
+                                    onDragCancel = {
+                                        val start = dragX
+                                        snapJob?.cancel()
+                                        snapJob = scope.launch {
+                                            val anim = Animatable(start)
+                                            anim.animateTo(0f, SnapBackSpring) {
+                                                dragX = value
+                                            }
                                         }
                                     }
-                                }
-                            )
-                        }
-                ) {
-                    FileSwipeCardSurface(
-                        item = topItem,
-                        isActive = true,
-                        isAudioPaused = isAudioPaused,
-                        dragRatio = (dragX / thresholdPx).coerceIn(-1f, 1f),
-                        onInspect = { onInspect(topItem) }
-                    )
-                }
-            }
-        }
+                                )
+                            }
+                            .graphicsLayer {
+                                translationX = dragX
+                                rotationZ = (dragX / widthPx) * 12f
+                            }
+                    ) {
+                        FileSwipeCardSurface(
+                            item = item,
+                            isActive = true,
+                            isAudioPaused = isAudioPaused,
+                            dragRatioProvider = { (dragX / thresholdPx).coerceIn(-1f, 1f) },
+                            onInspect = { onInspect(item) }
+                        )
+                    }
+                } else {
+                    val animX = remember(exiting.token) { Animatable(exiting.startX) }
+                    val animAlpha = remember(exiting.token) { Animatable(1f) }
+                    LaunchedEffect(exiting.token) {
+                        val targetX = if (exiting.isKeep) widthPx * 1.45f else -widthPx * 1.45f
+                        val j1 = launch { animX.animateTo(targetX, tween(220)) }
+                        val j2 = launch { animAlpha.animateTo(0f, tween(200)) }
+                        j1.join()
+                        j2.join()
+                        exitingCards.remove(exiting)
+                    }
 
-        exitingCards.forEach { exiting ->
-            key(exiting.token) {
-                val animX = remember { Animatable(exiting.startX) }
-                val animAlpha = remember { Animatable(1f) }
-                LaunchedEffect(exiting.token) {
-                    val targetX = if (exiting.isKeep) widthPx * 1.45f else -widthPx * 1.45f
-                    val j1 = launch { animX.animateTo(targetX, tween(220)) }
-                    val j2 = launch { animAlpha.animateTo(0f, tween(200)) }
-                    j1.join()
-                    j2.join()
-                    exitingCards.remove(exiting)
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            translationX = animX.value
-                            rotationZ = (animX.value / widthPx) * 14f
-                            alpha = animAlpha.value
-                        }
-                ) {
-                    FileSwipeCardSurface(
-                        item = exiting.item,
-                        isActive = false,
-                        isAudioPaused = true,
-                        dragRatio = if (exiting.isKeep) 1f else -1f,
-                        onInspect = {}
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationX = animX.value
+                                rotationZ = (animX.value / widthPx) * 14f
+                                alpha = animAlpha.value
+                            }
+                    ) {
+                        FileSwipeCardSurface(
+                            item = item,
+                            isActive = false,
+                            isAudioPaused = true,
+                            dragRatioProvider = { if (exiting.isKeep) 1f else -1f },
+                            onInspect = {}
+                        )
+                    }
                 }
             }
         }
@@ -245,9 +258,11 @@ private fun FileSwipeCardSurface(
     item: FileItem,
     isActive: Boolean,
     isAudioPaused: Boolean,
-    dragRatio: Float,
+    dragRatioProvider: () -> Float,
     onInspect: () -> Unit
 ) {
+    val showKeepStamp by remember(item.id) { derivedStateOf { dragRatioProvider() > 0.08f } }
+    val showTrashStamp by remember(item.id) { derivedStateOf { dragRatioProvider() < -0.08f } }
     Surface(
         shape = CardShape,
         color = MaterialTheme.colorScheme.surface,
@@ -314,7 +329,7 @@ private fun FileSwipeCardSurface(
                 )
             }
 
-            if (dragRatio > 0.08f) {
+            if (showKeepStamp) {
                 Surface(
                     shape = StampShape,
                     color = KeepGreen.copy(alpha = 0.18f),
@@ -322,7 +337,7 @@ private fun FileSwipeCardSurface(
                     modifier = Modifier
                         .align(Alignment.TopStart)
                         .padding(top = 68.dp, start = 20.dp)
-                        .alpha(dragRatio.coerceIn(0f, 1f))
+                        .graphicsLayer { alpha = dragRatioProvider().coerceIn(0f, 1f) }
                 ) {
                     Text(
                         text = "KEEP",
@@ -334,7 +349,7 @@ private fun FileSwipeCardSurface(
                 }
             }
 
-            if (dragRatio < -0.08f) {
+            if (showTrashStamp) {
                 Surface(
                     shape = StampShape,
                     color = TrashRed.copy(alpha = 0.18f),
@@ -342,7 +357,7 @@ private fun FileSwipeCardSurface(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 68.dp, end = 20.dp)
-                        .alpha((-dragRatio).coerceIn(0f, 1f))
+                        .graphicsLayer { alpha = (-dragRatioProvider()).coerceIn(0f, 1f) }
                 ) {
                     Text(
                         text = "TRASH",

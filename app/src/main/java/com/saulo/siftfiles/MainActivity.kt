@@ -1,5 +1,6 @@
 package com.saulo.siftfiles
 
+import android.app.Activity
 import android.Manifest
 import android.content.ActivityNotFoundException
 import android.content.Intent
@@ -17,6 +18,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Arrangement
@@ -233,11 +235,10 @@ private fun SiftFilesApp(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 val nowGranted = checkHasStoragePermission()
-                if (nowGranted && !hasStoragePermission) {
-                    hasStoragePermission = true
-                    if (!viewModel.hasActiveSafSource) {
-                        viewModel.refreshDeviceFiles()
-                    }
+                val wasGranted = hasStoragePermission
+                hasStoragePermission = nowGranted
+                if (nowGranted && !wasGranted && !viewModel.hasActiveSafSource) {
+                    viewModel.refreshDeviceFiles()
                 }
             }
         }
@@ -268,6 +269,22 @@ private fun SiftFilesApp(
     val deckState by viewModel.deckUiState.collectAsStateWithLifecycle()
     val stagedFiles by viewModel.stagedTrashFlow.collectAsStateWithLifecycle()
     val isDeleting by viewModel.isDeleting.collectAsStateWithLifecycle()
+    val recoverableIntentSender by viewModel.recoverableIntentSender.collectAsStateWithLifecycle()
+
+    val recoverableDeleteLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartIntentSenderForResult()
+    ) { result ->
+        viewModel.onRecoverableConsentResult(result.resultCode == Activity.RESULT_OK)
+    }
+
+    LaunchedEffect(recoverableIntentSender) {
+        val sender = recoverableIntentSender ?: return@LaunchedEffect
+        try {
+            recoverableDeleteLauncher.launch(IntentSenderRequest.Builder(sender).build())
+        } catch (_: Exception) {
+            viewModel.onRecoverableConsentResult(false)
+        }
+    }
 
     if (deckState.isOpen) {
         BackHandler { viewModel.closeDeck() }

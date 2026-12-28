@@ -126,6 +126,7 @@ private fun PdfPreviewPane(
 ) {
     val context = LocalContext.current
     var pageIndex by remember(item.id) { mutableIntStateOf(0) }
+    var totalPages by remember(item.id) { mutableIntStateOf(1) }
     var rendered by remember(item.id) { mutableStateOf<PdfPageBitmap?>(null) }
     var isLoading by remember(item.id) { mutableStateOf(true) }
     var zoom by remember(item.id, pageIndex) { mutableFloatStateOf(1f) }
@@ -135,13 +136,15 @@ private fun PdfPreviewPane(
     LaunchedEffect(item.id, pageIndex) {
         isLoading = true
         // Never manually recycle() Bitmap still referenced by Compose draw pass; ART GC reclaims safely on API 29+
-        rendered = DocumentPreviewParser.renderPdfPage(
+        val result = DocumentPreviewParser.renderPdfPage(
             context = context,
             uri = item.uri,
             absolutePath = item.absolutePath,
             pageIndex = pageIndex,
             targetWidthPx = if (isFullscreen) 1280 else 960
         )
+        rendered = result
+        if (result != null) totalPages = result.totalPages
         isLoading = false
     }
 
@@ -212,7 +215,7 @@ private fun PdfPreviewPane(
             }
         }
 
-        val total = rendered?.totalPages ?: 1
+        val total = totalPages
         Surface(color = MaterialTheme.colorScheme.surface, tonalElevation = 1.dp) {
             Row(
                 modifier = Modifier
@@ -726,7 +729,14 @@ private fun AudioPreviewPane(
             ) {
                 FilledTonalButton(
                     onClick = {
-                        if (exoPlayer.isPlaying) exoPlayer.pause() else exoPlayer.play()
+                        if (exoPlayer.isPlaying) {
+                            exoPlayer.pause()
+                        } else {
+                            if (exoPlayer.playbackState == Player.STATE_ENDED) {
+                                exoPlayer.seekTo(0L)
+                            }
+                            exoPlayer.play()
+                        }
                     }
                 ) {
                     Icon(
